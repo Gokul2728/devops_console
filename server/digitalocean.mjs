@@ -4,9 +4,10 @@ const pageSize = 200;
 const maximumPages = 20;
 
 export class InventoryError extends Error {
-  constructor(message, status = 502) {
+  constructor(message, status = 502, code = 'upstream') {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -28,14 +29,13 @@ export async function listDroplets(token, fetcher = fetch) {
     } catch {
       throw new InventoryError('DigitalOcean could not be reached.');
     }
-    if (response.status === 401 || response.status === 403) {
-      throw new InventoryError('DigitalOcean rejected access. Check the token and its Droplet read permissions.');
-    }
+    if (response.status === 401) throw new InventoryError('DigitalOcean rejected the token. It may have expired or been revoked.', 424, 'credentials');
+    if (response.status === 403) throw new InventoryError('The DigitalOcean token lacks Droplet read access.', 424, 'credentials');
     if (response.status === 429) throw new InventoryError('DigitalOcean rate limited discovery. Try again later.', 503);
     if (!response.ok) throw new InventoryError('DigitalOcean returned an inventory error.');
     let payload;
     try { payload = await response.json(); } catch { throw new InventoryError('DigitalOcean returned unreadable inventory.'); }
-    if (!Array.isArray(payload.droplets)) throw new InventoryError('DigitalOcean returned an unexpected inventory format.');
+    if (!Array.isArray(payload?.droplets)) throw new InventoryError('DigitalOcean returned an unexpected inventory format.');
     for (const droplet of payload.droplets) {
       if (!Number.isSafeInteger(droplet?.id) || typeof droplet.name !== 'string') continue;
       output.set(droplet.id, {
@@ -48,5 +48,5 @@ export async function listDroplets(token, fetcher = fetch) {
     }
     if (!payload.links?.pages?.next) return [...output.values()];
   }
-  throw new InventoryError('Inventory exceeds the local pilot’s discovery limit.');
+  throw new InventoryError('Inventory exceeds the pilot’s discovery limit.');
 }

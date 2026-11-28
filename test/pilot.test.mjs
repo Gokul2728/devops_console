@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { listEc2 } from '../server/aws.mjs';
 import { listWorkflowRuns } from '../server/github.mjs';
 import { createLocalServer } from '../server/local.mjs';
-import { createRehearsals, restoreStep, maintenanceStep } from '../dist/rehearsal.js';
+import { createRehearsals, restoreStep, maintenanceStep } from '../public/rehearsal.js';
 
 test('EC2 keeps successful regions, labels partial results, and bounds CLI arguments', async () => {
   const result = await listEc2('ap-south-1,us-east-1,ap-south-1', async (file, args) => {

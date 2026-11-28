@@ -1,5 +1,5 @@
-const cacheName = 'opsdeck-v2';
-const assets = ['./', './index.html', './styles.css', './app.js', './demo.js', './icons.js', './rehearsal.js',
+const cacheName = 'opsdeck-v3';
+const assets = ['./', './index.html', './styles.css', './app.js', './demo.js', './icons.js', './rehearsal.js', './connected.js',
   './icon.svg', './icon-192.png', './icon-512.png', './manifest.webmanifest'];
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(cacheName).then(cache => cache.addAll(assets)));

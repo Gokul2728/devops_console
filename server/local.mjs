@@ -8,6 +8,7 @@ import { listWorkflowRuns } from './github.mjs';
 const assets = {
   'index.html': 'text/html; charset=utf-8',
   'styles.css': 'text/css; charset=utf-8',
+  'connected.js': 'text/javascript; charset=utf-8',
   'app.js': 'text/javascript; charset=utf-8',
   'demo.js': 'text/javascript; charset=utf-8',
   'icons.js': 'text/javascript; charset=utf-8',
@@ -82,7 +83,7 @@ export function createLocalServer({
       return;
     }
     try {
-      const contents = await readFile(new URL('../dist/' + asset, import.meta.url));
+      const contents = await readFile(new URL('../public/' + asset, import.meta.url));
       res.writeHead(200, { 'Content-Type': assets[asset] }).end(contents);
     } catch {
       res.writeHead(500).end();

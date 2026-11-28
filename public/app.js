@@ -4,6 +4,7 @@ import {
   submitOperation, finishOperation, decideOperation
 } from './demo.js';
 import { createRehearsals, restoreStep, maintenanceStep, restoreSource, restoreTarget, recoveryPoints } from './rehearsal.js';
+import { createConnected } from './connected.js';
 
 const storeKey = 'opsdeck.workspace.v1';
 const nav = [
@@ -29,6 +30,11 @@ const session = { selectedSource: new Map(), editors: new Map(), operationsFilte
 let state = loadState();
 let activeTimer;
 let lastDialogOpener;
+const connectedMode = createConnected({
+  escape, action, pill, panelHeading, table: connectedTable, openDialog, render,
+  closeDialog: () => { if ($('#dialog').open) $('#dialog').close(); },
+  active: () => route().page === 'connected'
+});
 
 function loadState() {
   try {
@@ -48,7 +54,7 @@ function escape(value) {
 }
 function route() {
   const [page, id] = location.hash.replace(/^#\//, '').split('/');
-  return { page: nav.some(item => item[0] === page) ? page : 'overview', id };
+  return { page: page === 'connected' || nav.some(item => item[0] === page) ? page : 'overview', id };
 }
 function href(page, id) { return '#/' + page + (id ? '/' + encodeURIComponent(id) : ''); }
 function go(page, id) { location.hash = href(page, id); }
@@ -66,9 +72,9 @@ function link(page, label, id, glyph) {
   return '<a class="text-link" href="' + href(page, id) + '">' + escape(label) + (glyph ? icon(glyph, 14) : '') + '</a>';
 }
 function tone(status) {
-  if (['Critical', 'Open', 'Demo offline', 'Failed'].includes(status)) return 'red';
+  if (['Critical', 'Open', 'Demo offline', 'Failed', 'Access failed'].includes(status)) return 'red';
   if (['Warning', 'Awaiting approval', 'Acknowledged', 'Unknown', 'Partial'].includes(status)) return 'amber';
-  if (['Healthy', 'Succeeded', 'Running', 'Attached', 'Demo connected', 'Resolved'].includes(status)) return 'green';
+  if (['Healthy', 'Succeeded', 'Running', 'Attached', 'Demo connected', 'Resolved', 'Connected'].includes(status)) return 'green';
   if (status === 'Queued') return 'violet';
   return 'neutral';
 }
@@ -86,27 +92,39 @@ function select(id, label, options, selected) {
     options.map(([value, text]) => '<option value="' + escape(value) + '"' + (selected === value ? ' selected' : '') +
       '>' + escape(text) + '</option>').join('') + '</select>' + icon('chevron', 15) + '</label>';
 }
+function workspaceSwitch(live) {
+  return '<div class="mode-switch" aria-label="Workspace mode">' +
+    [['overview','Demo',!live], ['connected','Connected',live]].map(([path, label, selected]) =>
+      '<a class="' + (selected ? 'active' : '') + '" href="' + href(path) + '"' +
+      (selected ? ' aria-current="true"' : '') + '>' + label + '</a>').join('') + '</div>';
+}
 function chrome(page) {
+  const live = page === 'connected';
   const alerts = scoped(state.incidents, state.environment).filter(item => item.status === 'Open').length;
   const menu = (from, to) => nav.slice(from, to).map(([slug, label, glyph]) =>
     '<a class="nav-link ' + (page === slug ? 'selected' : '') + '" href="' + href(slug) + '"' +
     (page === slug ? ' aria-current="page"' : '') + '>' + icon(glyph, 18) + '<span>' + label + '</span>' +
     (slug === 'alerts' && alerts ? '<b class="nav-count">' + alerts + '</b>' : '') + '</a>').join('');
   $('#sidebar').innerHTML = '<a class="brand-link" href="' + href('overview') + '">' + org() + '</a>' +
-    '<div class="workspace"><span class="work-icon">D</span><div><strong>DevOps Workspace</strong><small>Demo workspace</small></div></div>' +
+    '<div class="workspace"><span class="work-icon">' + (live ? 'C' : 'D') +
+    '</span><div><strong>DevOps Workspace</strong><small>' + (live ? 'Connected workspace' : 'Demo workspace') + '</small></div></div>' +
+    (live ? '<div class="nav-group"><div class="nav-label">WORKSPACE</div><a class="nav-link selected" aria-current="page" href="' +
+      href('connected') + '">' + icon('cloud', 18) + '<span>Cloud inventory</span></a></div>' :
     '<div class="nav-group"><div class="nav-label">WORKSPACE</div>' + menu(0, 6) + '</div>' +
-    '<div class="nav-group"><div class="nav-label">MANAGEMENT</div>' + menu(6, 10) + '</div>' +
-    '<div class="sidebar-footer"><span class="demo-dot"></span>Demo mode<span class="sidebar-version">v0.2</span></div>';
-  const breadcrumb = nav.find(item => item[0] === page)?.[1] || 'Overview';
+    '<div class="nav-group"><div class="nav-label">MANAGEMENT</div>' + menu(6, 10) + '</div>') +
+    '<div class="sidebar-footer"><span class="demo-dot"></span>' + (live ? 'Connected mode' : 'Demo mode') +
+    '<span class="sidebar-version">v0.3</span></div>';
+  const breadcrumb = live ? 'Cloud inventory' : nav.find(item => item[0] === page)?.[1] || 'Overview';
   $('#top').innerHTML = '<div class="topbar"><div class="crumb"><span>Workspace</span>' + icon('right', 14) +
     '<strong>' + breadcrumb + '</strong></div><a class="mobile-brand" href="' + href('overview') + '">' + org() + '</a>' +
-    '<div class="toolbar"><button class="search-btn" data-action="search" aria-label="Search resources and pages">' +
+    '<div class="toolbar">' + workspaceSwitch(live) + (live ? '' : '<button class="search-btn" data-action="search" aria-label="Search resources and pages">' +
     icon('search', 17) + '<span>Search anything...</span><kbd>Ctrl K</kbd></button>' +
     select('env-select', 'Environment', Object.entries(environmentNames), state.environment) +
     '<a class="icon-btn top-alert" href="' + href('alerts') + '" aria-label="Alerts">' + icon('bell') +
-    (alerts ? '<i></i>' : '') + '</a><a class="avatar" href="' + href('settings') + '" aria-label="Workspace settings">OP</a></div></div>' +
+    (alerts ? '<i></i>' : '') + '</a><a class="avatar" href="' + href('settings') + '" aria-label="Workspace settings">OP</a>') + '</div></div>' +
     (navigator.onLine ? '' : '<div class="offline-banner">You’re offline. Operational changes are paused.</div>');
-  $('#mobile-nav').innerHTML = [
+  $('#mobile-nav').hidden = live;
+  $('#mobile-nav').innerHTML = live ? '' : [
     ['overview', 'Home', 'home'], ['infrastructure', 'Resources', 'server'], ['alerts', 'Alerts', 'bell'],
     ['operations', 'Operations', 'list'], ['settings', 'Settings', 'gear']
   ].map(([slug, label, glyph]) => {
@@ -527,6 +545,11 @@ function render() {
   const current = route();
   chrome(current.page);
   document.documentElement.dataset.theme = state.theme;
+  if (current.page === 'connected') {
+    $('#content').innerHTML = title('Cloud inventory', 'Connect a sandbox account to view real instances and connection health.') +
+      connectedMode.panels();
+    return;
+  }
   const views = { overview: dashboard, monitoring, settings, audit };
   if (Object.hasOwn(resourceRoutes, current.page)) {
     const item = listResources(resourceRoutes[current.page][0]).find(entry => entry.id === current.id);
@@ -608,8 +631,12 @@ function globalClick(event) {
   } else if (key === 'close-dialog') {
     $('#dialog').close();
   } else if (key === 'connect') {
-    openDialog('Connect resource','<p class="dialog-copy">This workspace uses sample data. Pilot credentials belong on the local server.</p><div class="signal-list">' +
-      integrationRows() + '</div>' + connectionSetup(),target);
+    if (isLoopback()) {
+      openDialog('Connect resource','<p class="dialog-copy">Configure local read-only access.</p><div class="signal-list">' +
+        integrationRows() + '</div>' + connectionSetup(),target);
+    } else go('connected');
+  } else if (page === 'connected' && key.startsWith('provider-')) {
+    connectedMode.click(key,value,target);
   } else if (key === 'live-inventory') {
     void loadLiveInventory(value);
   } else if (key === 'test-connection') {
@@ -715,6 +742,7 @@ function globalClick(event) {
 }
 
 document.addEventListener('click',globalClick);
+document.addEventListener('submit',event => { void connectedMode.submit(event); });
 document.addEventListener('change',event => {
   const {id,value} = event.target;
   if (id === 'env-select') {
@@ -742,7 +770,7 @@ document.addEventListener('input',event => {
 document.addEventListener('keydown',event => {
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
     event.preventDefault();
-    if (!$('#dialog').open) $('[data-action=search]').click();
+    if (!$('#dialog').open) $('[data-action=search]')?.click();
   }
   if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && event.target.id === 'query-input') {
     event.preventDefault();
@@ -754,11 +782,13 @@ $('#dialog').addEventListener('close',() => {
 });
 window.addEventListener('hashchange',() => {
   render();
+  if (route().page === 'connected') void connectedMode.enter(true);
   window.scrollTo(0,0);
   $('#content').focus({preventScroll:true});
 });
-window.addEventListener('online',render);
+window.addEventListener('online',() => { render(); if (route().page === 'connected') void connectedMode.enter(true); });
 window.addEventListener('offline',render);
 render();
+if (route().page === 'connected') void connectedMode.enter();
 for (const operation of state.operations.filter(item => item.state === 'Queued')) finishLater(operation);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
