@@ -3,6 +3,7 @@ import {
   initial, sources, defaultQuery, readSample, scoped, quickAction,
   submitOperation, finishOperation, decideOperation
 } from './demo.js';
+import { createRehearsals, restoreStep, maintenanceStep, restoreSource, restoreTarget, recoveryPoints } from './rehearsal.js';
 
 const storeKey = 'opsdeck.workspace.v1';
 const nav = [
@@ -23,8 +24,8 @@ const themes = ['dark', 'light', 'system'];
 const environmentNames = { all: 'All environments', production: 'Production', staging: 'Staging', development: 'Development' };
 const widgetNames = { health: 'Service health', operations: 'Recent operations', inventory: 'Resource inventory' };
 const $ = selector => document.querySelector(selector);
-const cleanState = () => ({ ...structuredClone(initial), favorites: [], audit: [] });
-const session = { selectedSource: new Map(), editors: new Map(), operationsFilter: 'all', provider: 'all' };
+const cleanState = () => ({ ...structuredClone(initial), favorites: [], audit: [], rehearsals: createRehearsals() });
+const session = { selectedSource: new Map(), editors: new Map(), operationsFilter: 'all', provider: 'all', connections: Object.create(null), rehearsalActor: 'operator' };
 let state = loadState();
 let activeTimer;
 let lastDialogOpener;
@@ -65,8 +66,8 @@ function link(page, label, id, glyph) {
   return '<a class="text-link" href="' + href(page, id) + '">' + escape(label) + (glyph ? icon(glyph, 14) : '') + '</a>';
 }
 function tone(status) {
-  if (['Critical', 'Open', 'Demo offline'].includes(status)) return 'red';
-  if (['Warning', 'Awaiting approval', 'Acknowledged'].includes(status)) return 'amber';
+  if (['Critical', 'Open', 'Demo offline', 'Failed'].includes(status)) return 'red';
+  if (['Warning', 'Awaiting approval', 'Acknowledged', 'Unknown', 'Partial'].includes(status)) return 'amber';
   if (['Healthy', 'Succeeded', 'Running', 'Attached', 'Demo connected', 'Resolved'].includes(status)) return 'green';
   if (status === 'Queued') return 'violet';
   return 'neutral';
@@ -95,7 +96,7 @@ function chrome(page) {
     '<div class="workspace"><span class="work-icon">D</span><div><strong>DevOps Workspace</strong><small>Demo workspace</small></div></div>' +
     '<div class="nav-group"><div class="nav-label">WORKSPACE</div>' + menu(0, 6) + '</div>' +
     '<div class="nav-group"><div class="nav-label">MANAGEMENT</div>' + menu(6, 10) + '</div>' +
-    '<div class="sidebar-footer"><span class="demo-dot"></span>Demo mode<span class="sidebar-version">v0.1</span></div>';
+    '<div class="sidebar-footer"><span class="demo-dot"></span>Demo mode<span class="sidebar-version">v0.2</span></div>';
   const breadcrumb = nav.find(item => item[0] === page)?.[1] || 'Overview';
   $('#top').innerHTML = '<div class="topbar"><div class="crumb"><span>Workspace</span>' + icon('right', 14) +
     '<strong>' + breadcrumb + '</strong></div><a class="mobile-brand" href="' + href('overview') + '">' + org() + '</a>' +
@@ -235,11 +236,11 @@ function resourceTabs(page) {
 function resourceList(page) {
   const [kind, name, description] = resourceRoutes[page];
   const resources = listResources(kind).filter(item => session.provider === 'all' || item.provider === session.provider);
-  const local = page === 'infrastructure' && ['localhost','127.0.0.1'].includes(location.hostname);
+  const panels = isLoopback() ? (
+    page === 'infrastructure' ? ['digitalocean','aws'] : page === 'deployments' ? ['github'] : []
+  ) : [];
   return title(name, description, action('connect', 'Connect resource', 'plus', {style:'primary'})) + resourceTabs(page) +
-    (local ? '<section class="panel detail-panel">' + panelHeading('DigitalOcean account', 'Local read-only pilot',
-      action('live-inventory', 'Load Droplets', 'refresh', {disabled:!navigator.onLine})) +
-      '<div id="live-inventory" aria-live="polite">' + liveInventoryMarkup() + '</div></section>' : '') +
+    (panels.length ? '<div class="connected-grid">' + panels.map(connectionPanel).join('') + '</div>' : '') +
     '<section class="panel">' + panelHeading(name + ' inventory', resources.length + ' demo resources in the current scope',
       select('provider-select','Provider',[['all','All providers'],['AWS','AWS'],['DigitalOcean','DigitalOcean']],session.provider)) +
     (resources.length ? '<div class="table-scroll"><table class="data"><thead><tr><th scope="col">Resource</th><th scope="col">Provider</th>' +
@@ -250,39 +251,85 @@ function resourceList(page) {
       '</td><td>' + pill(item.state) + '</td><td class="mono nowrap">' + escape(item.region) + '</td></tr>').join('') +
       '</tbody></table></div>' : empty('No resources match the current filters.')) + '</section>';
 }
-function liveInventoryMarkup() {
-  if (!session.liveInventory) return '<div class="inline-links">Read the DigitalOcean inventory configured on the local server.</div>';
-  const { droplets, error, checkedAt, pending } = session.liveInventory;
-  if (pending) return '<div class="inline-links">Loading Droplets…</div>';
-  if (error) return '<div class="inline-links">' + escape(error) + '</div>';
-  if (!droplets.length) return empty('No Droplets were returned by the configured account.');
-  return '<div class="inline-links">Fetched at ' + escape(checkedAt) + ' · All account regions</div>' +
-    '<div class="table-scroll"><table class="data"><thead><tr>' + ['Droplet','Provider ID','Region','Status','Plan']
-      .map(label => '<th scope="col">' + label + '</th>').join('') + '</tr></thead><tbody>' +
-    droplets.map(item => '<tr><td>' + escape(item.name) + '</td><td class="mono">' + escape(item.id) +
-      '</td><td>' + escape(item.region) + '</td><td>' + pill(item.state) + '</td><td>' + escape(item.size) + '</td></tr>').join('') +
+const connectors = {
+  digitalocean: { label: 'DigitalOcean Droplets', button: 'Load Droplets', path: './api/digitalocean/droplets',
+    setup: 'Configure DIGITALOCEAN_TOKEN with Droplet read access.' },
+  aws: { label: 'AWS EC2 instances', button: 'Load EC2 instances', path: './api/aws/instances',
+    setup: 'Sign in with AWS CLI v2 using a role with ec2:DescribeInstances. Set OPSDECK_AWS_REGIONS to the intended regions.' },
+  github: { label: 'GitHub Actions runs', button: 'Load workflow runs', path: './api/github/workflows',
+    setup: 'Set OPSDECK_GITHUB_REPOSITORY to owner/repo and OPSDECK_GITHUB_TOKEN with Actions read access to that repository.' }
+};
+
+function isLoopback() { return ['localhost','127.0.0.1'].includes(location.hostname); }
+function connectionPanel(key) {
+  const config = connectors[key];
+  return '<section class="panel detail-panel">' + panelHeading(config.label, 'Local read-only connection',
+    action('live-inventory', config.button, 'refresh', { value:key, disabled:!navigator.onLine })) +
+    '<div id="connected-' + key + '" aria-live="polite">' + connectionDetails(key) + '</div></section>';
+}
+function connectedTable(columns, rows) {
+  return '<div class="table-scroll"><table class="data"><thead><tr>' + columns
+    .map(label => '<th scope="col">' + label + '</th>').join('') + '</tr></thead><tbody>' +
+    rows.map(row => '<tr>' + row.map(cell => '<td>' + cell + '</td>').join('') + '</tr>').join('') +
     '</tbody></table></div>';
 }
-async function loadLiveInventory() {
-  if (session.liveInventory?.pending || !navigator.onLine || !['localhost','127.0.0.1'].includes(location.hostname)) return;
+function instanceTable(label, items) {
+  if (!items.length) return empty('No instances were returned.');
+  return connectedTable([label,'Provider ID','Region','Status','Plan'],items.map(item => {
+    const phase = String(item.state ?? 'unknown');
+    const status = phase.charAt(0).toUpperCase() + phase.slice(1);
+    return [escape(item.name),escape(item.id),escape(item.region),pill(status),escape(item.size)];
+  }));
+}
+function connectionDetails(key) {
+  const view = session.connections[key];
+  const meta = text => '<div class="inline-links">' + escape(text) + '</div>';
+  if (!view) return meta(connectors[key].setup);
+  const { pending, error, result } = view;
+  let output = pending ? meta('Refreshing…') : '';
+  if (error) output += meta(error + (result ? ' Showing the last successful response.' : ''));
+  if (!result) return output;
+  output += meta('Checked at ' + result.checkedAt + ' · Account scope');
+  if (key === 'digitalocean') return output + instanceTable('Droplet', result.droplets);
+  if (key === 'aws') return output + result.regions.map(region =>
+    '<div class="connected-region">' + meta(region.region + (region.limited ? ' · Result capped' : '')) +
+    (region.error ? meta(region.error) : instanceTable('Instance',region.instances)) + '</div>').join('');
+  if (!result.runs.length) return output + empty('No workflow runs were returned.');
+  return output + meta(result.repository + ' · Latest 25 runs') +
+    connectedTable(['Workflow','Branch / commit','Outcome','Started'], result.runs.map(item => [
+      '<a class="text-link" href="' + escape(item.url) + '" rel="noopener noreferrer" target="_blank">' + escape(item.name) + '</a>',
+      escape(item.branch) + ' · <span class="mono">' + escape(item.commit.slice(0,8)) + '</span>',
+      escape(item.state.replaceAll('_',' ')),escape(item.startedAt)
+    ]));
+}
+async function loadLiveInventory(key) {
+  if (!Object.hasOwn(connectors,key) || session.connections[key]?.pending || !navigator.onLine || !isLoopback()) return;
   const update = () => {
-    const panel = $('#live-inventory');
-    if (panel) panel.innerHTML = liveInventoryMarkup();
+    const panel = document.getElementById('connected-' + key);
+    if (panel) panel.innerHTML = connectionDetails(key);
   };
-  session.liveInventory = { pending: true };
+  const view = session.connections[key] ??= {};
+  Object.assign(view,{ pending:true, error:'' });
   update();
   try {
-    const res = await fetch('./api/digitalocean/droplets', { cache:'no-store' });
+    const res = await fetch(connectors[key].path,{ cache:'no-store',signal:AbortSignal.timeout(105_000) });
     if (!res.headers.get('content-type')?.includes('application/json')) {
-      throw new Error('Start the OpsDeck local server to use live inventory.');
+      throw new Error('Start the OpsDeck local server to use connected data.');
     }
     const result = await res.json();
-    if (!res.ok) throw new Error(result.error || 'The local inventory check failed.');
-    session.liveInventory = result;
+    if (!res.ok) throw new Error(result.error || 'The connection check failed.');
+    view.result = result;
   } catch (error) {
-    session.liveInventory = { error:error.message };
+    view.error = error.name === 'TimeoutError' ? 'Connection check timed out. Try again.' : error.message;
+  } finally {
+    view.pending = false;
+    update();
   }
-  update();
+}
+function connectionSetup() {
+  return '<details class="connection-setup"><summary>Read-only connections for local pilots</summary>' +
+    '<p>Run <code>node server/local.mjs</code> in the OpsDeck source checkout. Configure credentials on that local server.</p>' +
+    '<ul>' + Object.values(connectors).map(config => '<li><strong>' + config.label + '.</strong> ' + config.setup + '</li>').join('') + '</ul></details>';
 }
 function detailPairs(values) {
   return '<dl class="details">' + values.map(([label, value]) => '<div><dt>' + escape(label) + '</dt><dd>' + value + '</dd></div>').join('') + '</dl>';
@@ -341,6 +388,7 @@ function database(item) {
     escape(editor.input) + '</textarea><div id="query-results">' + resultMarkup(editor) + '</div></section></div>';
 }
 function operationsPage(id) {
+  if (id === 'rehearsals') return rehearsalPage();
   const operation = id && listOps().find(item => item.id === id);
   if (operation) return '<div class="back">' + link('operations','Operation Center') + '</div>' +
     title(operation.title, operation.id + ' · ' + operation.time, pill(operation.state)) +
@@ -352,10 +400,74 @@ function operationsPage(id) {
         action('decision','Reject','close',{value:'reject',disabled:!navigator.onLine}) +
         action('decision','Approve demo operation','check',{value:'approve',style:'primary',disabled:!navigator.onLine})) + '</div>' : '') + '</section>';
   const items = listOps().filter(item => session.operationsFilter === 'all' || item.state === session.operationsFilter);
-  return title('Operation Center','Follow infrastructure changes, releases, and approvals.') +
+  return title('Operation Center','Follow infrastructure changes, releases, and approvals.',
+    link('operations','Recovery and maintenance drills','rehearsals')) +
     '<section class="panel">' + panelHeading('Operations',items.length + ' in the current scope',
       select('ops-select','Operation status',[['all','All statuses'],['Awaiting approval','Awaiting approval'],['Queued','Queued'],
         ['Succeeded','Succeeded'],['Canceled','Canceled']],session.operationsFilter)) + operationsTable(items) + '</section>';
+}
+function rehearsalPage() {
+  const { restore, maintenance } = state.rehearsals;
+  const restoreAction = {
+    Ready: ['start','Restore to isolated target'],
+    Restored: ['validate','Validate and check masking'],
+    Validated: ['request','Request cutover'],
+    'Awaiting approval': ['approve','Approve cutover'],
+    Approved: ['cutover','Complete sample cutover']
+  }[restore.stage];
+  const actionButton = (name,label,value,style = '') =>
+    action(name,label,'',{ value,style,disabled:!navigator.onLine });
+  return '<div class="back">' + link('operations','Operation Center') + '</div>' +
+    title('Recovery and maintenance drills','Rehearse production procedures using sample resources.') +
+    '<section class="panel detail-panel">' + panelHeading('Database restore','Isolated recovery and separately approved cutover',pill(restore.stage)) +
+    detailPairs([['Source',escape(restoreSource)],['Restore target',escape(restoreTarget)],
+      ['Recovery point',restore.stage === 'Ready' ?
+        select('restore-recovery','Recovery point',Object.entries(recoveryPoints),restore.recovery) :
+        escape(recoveryPoints[restore.recovery])],
+      ['Validation', ['Validated','Awaiting approval','Approved','Succeeded'].includes(restore.stage) ?
+        'Integrity, application checks and masking passed' : 'Pending']]) +
+    '<div class="detail-actions">' + (restore.stage === 'Awaiting approval' ?
+      select('rehearsal-actor','Demo identity',[['operator','Requesting operator'],['reviewer','Independent reviewer']],session.rehearsalActor) : '') +
+    (restoreAction ? actionButton('restore-step',restoreAction[1],restoreAction[0],'primary') : '') +
+    (restore.stage === 'Succeeded' ? actionButton('reset-drill','Reset restore drill','restore') : '') + '</div></section>' +
+    '<section class="panel detail-panel">' + panelHeading('Rolling maintenance','Restart three enrolled sandbox hosts and verify each outcome',
+      maintenance.started ? actionButton('reset-drill','Reset maintenance drill','maintenance') :
+        actionButton('maintenance-step','Run restart rehearsal','run','primary')) +
+    '<div class="signal-list">' + maintenance.hosts.map(host =>
+      '<div class="signal-row"><div><strong>' + escape(host.id) + '</strong><small>' + escape(host.detail) +
+      ' · ' + host.attempts + (host.attempts === 1 ? ' attempt' : ' attempts') + '</small></div><div class="inline-actions">' +
+      pill(host.status) + (host.status === 'Failed' ? actionButton('maintenance-step','Retry failure','retry:' + host.id) : '') +
+      (host.status === 'Unknown' ? actionButton('maintenance-step','Reconcile status','reconcile:' + host.id) : '') + '</div></div>').join('') +
+    '</div></section>';
+}
+function runRehearsal(key,value) {
+  if (!navigator.onLine) return;
+  const { restore, maintenance } = state.rehearsals;
+  try {
+    if (key === 'reset-drill') {
+      if (!['restore','maintenance'].includes(value)) return;
+      state.rehearsals[value] = createRehearsals()[value];
+      persist();
+      render();
+      notify('Rehearsal reset.');
+      return;
+    }
+    let summary;
+    let target;
+    if (key === 'restore-step') {
+      summary = restoreStep(restore,value,value === 'start' ? restore.recovery : session.rehearsalActor);
+      target = restoreTarget;
+    } else {
+      const [step,id] = value.split(':');
+      summary = maintenanceStep(maintenance,step,id);
+      target = id || 'sandbox host group';
+    }
+    auditEvent('Demo drill: ' + summary,target,'development');
+    persist();
+    render();
+    $('#content').focus({ preventScroll:true });
+    notify(summary);
+  } catch (error) { notify(error.message); }
 }
 function alertPage(id) {
   const items = scoped(state.incidents, state.environment);
@@ -496,13 +608,16 @@ function globalClick(event) {
   } else if (key === 'close-dialog') {
     $('#dialog').close();
   } else if (key === 'connect') {
-    openDialog('Connect resource','<p class="dialog-copy">This workspace uses sample data. Live credentials are not collected.</p><div class="signal-list">' +
-      integrationRows() + '</div>',target);
+    openDialog('Connect resource','<p class="dialog-copy">This workspace uses sample data. Pilot credentials belong on the local server.</p><div class="signal-list">' +
+      integrationRows() + '</div>' + connectionSetup(),target);
   } else if (key === 'live-inventory') {
-    void loadLiveInventory();
+    void loadLiveInventory(value);
   } else if (key === 'test-connection') {
     const integration = state.integrations.find(item => item.id === value);
     if (integration) notify(integration.name + (integration.state === 'Demo offline' ? ' · Offline in this demo.' : ' · Sample connection check passed.'));
+  } else if (page === 'operations' && id === 'rehearsals' &&
+      ['restore-step','maintenance-step','reset-drill'].includes(key)) {
+    runRehearsal(key,value);
   } else if (key === 'customize') {
     showCustomize(target);
   } else if (key === 'reset-widgets' || key === 'save-widgets' || key === 'move-widget') {
@@ -606,7 +721,9 @@ document.addEventListener('change',event => {
     const current = route();
     state.environment = value;
     if (current.id && value !== 'all') go(current.page);
-  } else if (id === 'range-select') state.range = value;
+  } else if (id === 'restore-recovery' && Object.hasOwn(recoveryPoints,value)) state.rehearsals.restore.recovery = value;
+  else if (id === 'rehearsal-actor' && ['operator','reviewer'].includes(value)) session.rehearsalActor = value;
+  else if (id === 'range-select') state.range = value;
   else if (id === 'provider-select') session.provider = value;
   else if (id === 'ops-select') session.operationsFilter = value;
   else if (id === 'theme-select') state.theme = value;

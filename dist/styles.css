@@ -279,3 +279,12 @@ dialog::backdrop { background: #090716b8; }
 @media(prefers-reduced-motion: no-preference) {
   .btn, .nav-link, .metric-card, .incident-row, .text-link { transition: background-color .12s,color .12s,border-color .12s; }
 }
+.connected-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); gap: 14px; }
+.connected-region + .connected-region { border-top: 1px solid var(--line-soft); padding-top: 12px; }
+.connected-region .inline-links { padding-bottom: 8px; }
+.connection-setup { border-top: 1px solid var(--line-soft); padding: 12px 16px 16px; color: var(--muted); font-size: .875rem; }
+.connection-setup summary { color: var(--accent); cursor: pointer; font-weight: 650; }
+.connection-setup p { margin-top: 8px; }
+.connection-setup ul { margin-block: 7px 0; padding-inline-start: 20px; }
+.connection-setup li + li { margin-top: 5px; }
+.connection-setup code { color: var(--text); overflow-wrap: anywhere; }
