@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { createTeamHandler } from '../team/http.mjs';
 import { createStore, migrate, rekey } from '../team/store.mjs';
@@ -15,6 +17,30 @@ const providerToken = 'dop_v1_fictional-staging-token';
 const nextToken = 'dop_v1_fictional-second-token';
 const key1 = randomBytes(32).toString('base64');
 const initialVault = createVault({ active:'first',keys:{ first:key1 } });
+
+test('team startup reports failed checks without exposing configuration values', async t => {
+  const entry = fileURLToPath(new URL('../team/start.mjs',import.meta.url));
+  const database = 'postgresql://opsdeck:private-db-password@127.0.0.1:1/opsdeck';
+  const secretFile = 'absent-private-oidc-secret-' + randomUUID();
+  const invalidKeyring = 'private-invalid-json-keyring';
+  const configured = {
+    OPSDECK_ORIGIN:origin, OPSDECK_DATABASE_URL:database, OPSDECK_OIDC_ISSUER:issuer, OPSDECK_OIDC_CLIENT_ID:'opsdeck'
+  };
+  for (const [name, env, message] of [
+    ['missing database URL', { OPSDECK_ORIGIN:origin }, 'Missing OPSDECK_DATABASE_URL.'],
+    ['missing OIDC secret', configured, 'Missing OPSDECK_OIDC_CLIENT_SECRET.'],
+    ['unreadable OIDC secret file', { ...configured,OPSDECK_OIDC_CLIENT_SECRET_FILE:secretFile }, 'Cannot read OPSDECK_OIDC_CLIENT_SECRET_FILE.'],
+    ['invalid keyring', { ...configured,OPSDECK_OIDC_CLIENT_SECRET:'private-oidc-secret',OPSDECK_ENCRYPTION_KEYS:invalidKeyring },
+      'Invalid OPSDECK_ENCRYPTION_KEYS. Check the keyring JSON and active key.']
+  ]) {
+    await t.test(name, () => {
+      const { error,status,stderr } = spawnSync(process.execPath,[entry],{ env,encoding:'utf8',timeout:5000 });
+      assert.ifError(error);
+      assert.equal(status,1);
+      assert.equal(stderr.trim(),'OpsDeck startup failed. ' + message);
+    });
+  }
+});
 
 test('versioned vault rejects ciphertext moved to another tenant or connection', () => {
   const context = { workspace_id:randomUUID(), id:randomUUID(), provider:'digitalocean' };

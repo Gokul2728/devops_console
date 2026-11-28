@@ -24,7 +24,7 @@ Use the standalone Node server with PostgreSQL, an HTTPS reverse proxy, and a tr
 
 ### Deploy
 
-For a single staging server, use the [Docker Compose deployment](deploy/README.md). For an existing PostgreSQL database or another runtime, configure the services below.
+For a single staging server, use the [Docker Compose deployment](deploy/README.md). If you deploy with CapRover, follow the [CapRover setup and 502 checks](deploy/README.md#caprover) as well as the database and OIDC requirements below.
 
 1. Provision a dedicated PostgreSQL database and a dedicated, non-superuser OpsDeck database role. Keep the database on a private network, enforce TLS for remote database connections, and take encrypted backups. Apply migrations with a role that owns the app tables. A separate runtime role can be granted the table permissions used by the app.
 2. Register a confidential OIDC web application with the exact callback `https://your-opsdeck-host/auth/callback`. Allow the authorization code flow with PKCE S256. Configure your provider to include verified email claims in the ID token for invitations. Set `OPSDECK_BOOTSTRAP_SUBJECT` to your own stable OIDC `sub` from this client to create the initial workspace owner. The first eligible sign-in claims the empty primary workspace. Remove the bootstrap setting afterward.
