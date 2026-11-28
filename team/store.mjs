@@ -1,0 +1,153 @@
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { TeamError, requireRow } from './errors.mjs';
+
+export const grantRoles = ['operator', 'viewer'];
+export const inviteRoles = ['admin', 'operator', 'viewer', 'auditor', 'approver'];
+export const providerAdmins = ['owner', 'admin'];
+
+export async function transaction(pool, job) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await job(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+export async function migrate(pool, workspaceName) {
+  const migration = await readFile(new URL('./migrations/001_team.sql', import.meta.url), 'utf8');
+  await transaction(pool, async db => {
+    await db.query('SELECT pg_advisory_xact_lock(245179616)');
+    await db.query('CREATE TABLE IF NOT EXISTS opsdeck_team_migrations (version integer PRIMARY KEY)');
+    const applied = await db.query('SELECT version FROM opsdeck_team_migrations WHERE version = 1');
+    if (!applied.rowCount) {
+      await db.query(migration);
+      await db.query('INSERT INTO opsdeck_team_migrations VALUES (1)');
+    }
+    await db.query(
+      "INSERT INTO opsdeck_workspaces (id, slug, name) VALUES ($1, 'primary', $2) ON CONFLICT (slug) DO NOTHING",
+      [randomUUID(), workspaceName]
+    );
+  });
+}
+
+const first = async (db, sql, values) => (await db.query(sql, values)).rows[0];
+const visible = `($3::boolean OR EXISTS (
+  SELECT 1 FROM opsdeck_connection_grants g
+  WHERE g.workspace_id = c.workspace_id AND g.connection_id = c.id AND g.user_id = $4
+))`;
+const projection = `c.id, c.provider, c.label, c.environment, c.revision, c.credential_expires_at,
+  c.last_checked_at, c.resource_count, c.resources, c.access_error`;
+export function publicConnection(row) {
+  const { id, provider, label, environment, revision, credential_expires_at, last_checked_at,
+    resource_count, resources, access_error } = row;
+  return { id, provider, label, environment, revision, credentialExpiresAt: credential_expires_at,
+    checkedAt: last_checked_at, count: resource_count, resources, accessError: access_error };
+}
+
+export function createStore(pool) {
+  const read = (sql, args) => first(pool, sql, args);
+  return {
+    async saveLogin(browserHash, { state, verifier, nonce }) {
+      await pool.query(
+        "INSERT INTO opsdeck_login_requests VALUES ($1,$2,$3,$4,now() + interval '10 minutes')",
+        [browserHash, state, verifier, nonce]
+      );
+      await pool.query('DELETE FROM opsdeck_login_requests WHERE expires_at <= now()');
+    },
+    takeLogin(browserHash) {
+      return read(
+        'DELETE FROM opsdeck_login_requests WHERE browser_hash = $1 AND expires_at > now() RETURNING state, verifier, nonce',
+        [browserHash]
+      );
+    },
+    login(identity, bootstrapSubject) {
+      return transaction(pool, async db => {
+        const { issuer, subject, email } = identity;
+        const ws = subject === bootstrapSubject ? await first(db,
+          "SELECT id FROM opsdeck_workspaces WHERE slug = 'primary' FOR UPDATE", []) : null;
+        const owner = ws && !await first(db,
+          'SELECT 1 FROM opsdeck_memberships WHERE workspace_id = $1 LIMIT 1', [ws.id]);
+        const invitations = email ? (await db.query(
+          'SELECT workspace_id, role FROM opsdeck_invitations WHERE email = $1 AND expires_at > now() ORDER BY workspace_id FOR UPDATE',
+          [email]
+        )).rows : [];
+        const user = await first(db, 'SELECT id FROM opsdeck_users WHERE issuer = $1 AND subject = $2', [issuer, subject]);
+        const member = user && await first(db, 'SELECT 1 FROM opsdeck_memberships WHERE user_id = $1 LIMIT 1', [user.id]);
+        if (!owner && !invitations.length && !member) throw new TeamError(403, 'This identity has no workspace invitation.');
+        const saved = await first(db,
+          `INSERT INTO opsdeck_users (id,issuer,subject,email) VALUES ($1,$2,$3,$4)
+           ON CONFLICT (issuer,subject) DO UPDATE SET email = EXCLUDED.email RETURNING id`, [randomUUID(), issuer, subject, email]);
+        if (owner) await db.query("INSERT INTO opsdeck_memberships VALUES ($1,$2,'owner')", [ws.id, saved.id]);
+        for (const invite of invitations) {
+          await db.query('INSERT INTO opsdeck_memberships VALUES ($1,$2,$3) ON CONFLICT DO NOTHING', [invite.workspace_id,saved.id,invite.role]);
+          await db.query('DELETE FROM opsdeck_invitations WHERE workspace_id = $1 AND email = $2', [invite.workspace_id,email]);
+          await audit(db, invite.workspace_id, saved.id, 'member.joined', saved.id);
+        }
+        return saved.id;
+      });
+    },
+    async saveSession(hash, user) {
+      await pool.query("INSERT INTO opsdeck_sessions (token_hash,user_id,expires_at) VALUES ($1,$2,now() + interval '8 hours')", [hash,user]);
+      await pool.query("DELETE FROM opsdeck_sessions WHERE expires_at <= now() OR last_seen_at < now() - interval '30 minutes'");
+    },
+    session(hash) {
+      return read(`UPDATE opsdeck_sessions s SET last_seen_at = now() FROM opsdeck_users u
+        WHERE s.token_hash = $1 AND s.user_id = u.id AND s.expires_at > now()
+          AND s.last_seen_at >= now() - interval '30 minutes' RETURNING u.id, u.email`, [hash]);
+    },
+    clearSession(hash) { return pool.query('DELETE FROM opsdeck_sessions WHERE token_hash = $1', [hash]); },
+    async workspaces(user) {
+      return (await pool.query(`SELECT w.id,w.name,m.role FROM opsdeck_workspaces w
+        JOIN opsdeck_memberships m ON m.workspace_id = w.id WHERE m.user_id = $1 ORDER BY w.name`, [user])).rows;
+    },
+    within(user, workspace, roles, action) {
+      return transaction(pool, async db => {
+        const row = requireRow(await first(db,
+          'SELECT role FROM opsdeck_memberships WHERE workspace_id = $1 AND user_id = $2 FOR SHARE',
+          [workspace, user]), 'Workspace not found.');
+        if (!roles.includes(row.role)) throw new TeamError(403, 'Your role cannot perform this action.');
+        return action(db, row.role);
+      });
+    },
+    async connections(db, workspace, user, role) {
+      return (await db.query(`SELECT ${projection} FROM opsdeck_connections c
+        WHERE c.workspace_id = $1 AND c.provider = $2 AND ${visible} ORDER BY c.label`,
+      [workspace,'digitalocean',providerAdmins.includes(role),user])).rows.map(publicConnection);
+    },
+    connection(db, workspace, id, user, role, lock = '') {
+      return first(db, `SELECT c.* FROM opsdeck_connections c
+        WHERE c.workspace_id = $1 AND c.id = $2 AND ${visible}${lock === 'write' ? ' FOR UPDATE OF c' : ''}`,
+      [workspace,id,providerAdmins.includes(role),user]).then(row => requireRow(row, 'Connection not found.'));
+    }
+  };
+}
+
+export async function audit(db, workspace, actor, action, object = null, outcome = 'success') {
+  await db.query('INSERT INTO opsdeck_audit_events (workspace_id,actor_id,action,object_id,outcome) VALUES ($1,$2,$3,$4,$5)',
+    [workspace, actor, action, object, outcome]);
+}
+
+export async function rekey(pool, vault) {
+  let total = 0;
+  while (true) {
+    const batch = await transaction(pool, async db => {
+      const { rows } = await db.query('SELECT * FROM opsdeck_connections WHERE key_version <> $1 ORDER BY id LIMIT 100 FOR UPDATE', [vault.active]);
+      for (const row of rows) {
+        const encrypted = vault.seal(row, vault.open(row));
+        await db.query('UPDATE opsdeck_connections SET key_version=$1,ciphertext=$2,revision=revision+1 WHERE id=$3',
+          [encrypted.key_version,encrypted.ciphertext,row.id]);
+      }
+      return rows.length;
+    });
+    total += batch;
+    if (!batch) return total;
+  }
+}

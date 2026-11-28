@@ -93,6 +93,7 @@ function select(id, label, options, selected) {
       '>' + escape(text) + '</option>').join('') + '</select>' + icon('chevron', 15) + '</label>';
 }
 function workspaceSwitch(live) {
+  if (location.pathname === '/demo') return '<a class="btn" href="/">Team workspace</a>';
   return '<div class="mode-switch" aria-label="Workspace mode">' +
     [['overview','Demo',!live], ['connected','Connected',live]].map(([path, label, selected]) =>
       '<a class="' + (selected ? 'active' : '') + '" href="' + href(path) + '"' +
@@ -631,7 +632,8 @@ function globalClick(event) {
   } else if (key === 'close-dialog') {
     $('#dialog').close();
   } else if (key === 'connect') {
-    if (isLoopback()) {
+    if (location.pathname === '/demo') location.assign('/');
+    else if (isLoopback()) {
       openDialog('Connect resource','<p class="dialog-copy">Configure local read-only access.</p><div class="signal-list">' +
         integrationRows() + '</div>' + connectionSetup(),target);
     } else go('connected');

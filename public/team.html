@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Workspace access and read-only cloud inventory for OpsDeck teams.">
+  <title>OpsDeck · Team console</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/team.css">
+  <script type="module" src="/team.js"></script>
+</head>
+<body>
+  <a class="skip" href="#team-main">Skip to workspace</a>
+  <header class="team-header">
+    <a class="team-brand" href="/"><img src="/icon.svg" alt="" width="34" height="34">OpsDeck</a>
+    <div class="inline-actions"><a class="btn" href="/demo">Demo</a><span id="account"></span></div>
+  </header>
+  <main id="team-main" tabindex="-1"><p role="status">Checking sign-in…</p></main>
+  <dialog id="team-dialog" aria-labelledby="team-dialog-title"></dialog>
+  <template id="signed-out">
+    <section class="panel team-login">
+      <h1>Sign in to OpsDeck</h1>
+      <p>Use the identity provider configured for your workspace.</p>
+      <p id="login-message" role="status"></p>
+      <form method="post" action="/auth/login"><button class="btn primary">Sign in</button></form>
+    </section>
+  </template>
+</body>
+</html>
