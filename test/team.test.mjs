@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import pg from 'pg';
 import { createTeamHandler } from '../team/http.mjs';
@@ -29,14 +30,29 @@ test('team HTTP flows enforce membership and resource access against PostgreSQL'
   const schema = 'opsdeck_test_' + randomBytes(8).toString('hex');
   const root = new pg.Pool({ connectionString:databaseUrl });
   await root.query('CREATE SCHEMA ' + schema);
+  const role = schema + '_runtime';
   const db = new pg.Pool({ connectionString:databaseUrl, options:'-c search_path=' + schema });
+  const runtime = new pg.Pool({ connectionString:databaseUrl, options:'-c search_path=' + schema + ' -c role=' + role });
   t.after(async () => {
-    await db.end();
-    try { await root.query('DROP SCHEMA ' + schema + ' CASCADE'); }
-    finally { await root.end(); }
+    await Promise.all([runtime.end(),db.end()]);
+    try {
+      await root.query('DROP SCHEMA ' + schema + ' CASCADE');
+      await root.query('DROP ROLE IF EXISTS ' + role);
+    } finally { await root.end(); }
   });
   await migrate(db,'OpsDeck Test');
   await migrate(db,'Duplicate name must not replace the original');
+  await root.query('CREATE ROLE ' + role + ' NOLOGIN');
+  await root.query('GRANT USAGE ON SCHEMA ' + schema + ' TO ' + role);
+  const grants = await readFile(new URL('../team/migrations/staging-runtime-grants.sql',import.meta.url),'utf8');
+  await db.query(grants.replaceAll('opsdeck_runtime',role));
+  for (const sql of [
+    'UPDATE opsdeck_audit_events SET action = action',
+    'DELETE FROM opsdeck_audit_events',
+    'CREATE TABLE unauthorized (id integer)'
+  ]) {
+    await assert.rejects(runtime.query(sql),error => error.code === '42501');
+  }
 
   let discovered = 0;
   let pauseInventory;
@@ -53,7 +69,7 @@ test('team HTTP flows enforce membership and resource access against PostgreSQL'
     }
   };
   const handle = createTeamHandler({
-    origin,bootstrapSubject:'owner',store:createStore(db),vault:initialVault,oidc,
+    origin,bootstrapSubject:'owner',store:createStore(runtime),vault:initialVault,oidc,
     listDroplets:async (token) => {
       discovered++;
       if (pauseInventory) await pauseInventory();
@@ -81,6 +97,7 @@ test('team HTTP flows enforce membership and resource access against PostgreSQL'
     return { cookie:cookieOf(done,'__Host-opsdeck_session'), location:done.headers.get('location') };
   }
 
+  assert.deepEqual(await (await call('/healthz')).json(),{status:'ready'});
   assert.equal((await call('/team/api/me',{ headers:{'oai-authenticated-user-id':'owner'} })).status,401);
   assert.equal((await call('/auth/login',{method:'POST',source:'https://other.example'})).status,403);
   assert.equal((await login('stranger')).location,'/?signIn=invite');
@@ -168,4 +185,16 @@ test('team HTTP flows enforce membership and resource access against PostgreSQL'
   assert.equal((await call(rootPath+'/connections',{cookie:viewer})).status,404);
   assert.equal((await call('/auth/logout',{method:'POST',cookie:owner})).status,303);
   assert.equal((await call('/team/api/me',{cookie:owner})).status,401);
+});
+
+
+test('readiness hides database errors', async () => {
+  const handler = createTeamHandler({
+    origin,store:{ready:async () => { throw new Error('private database details'); }},
+    oidc:{},vault:initialVault
+  });
+  const result = await handler(new Request(origin + '/healthz'));
+  assert.equal(result.status,503);
+  assert.deepEqual(await result.json(),{status:'unavailable'});
+  assert.equal(result.headers.get('cache-control'),'no-store');
 });

@@ -185,6 +185,11 @@ export function createTeamHandler({ origin, secure = true, bootstrapSubject, sto
   return async request => {
     try {
       const url = new URL(request.url);
+      if (url.pathname === '/healthz') {
+        method(request,'GET');
+        const ready = await store.ready().catch(() => false);
+        return json({ status:ready ? 'ready' : 'unavailable' },ready ? 200 : 503);
+      }
       if (url.pathname.startsWith('/auth/')) return await auth(request,url);
       if (url.pathname.startsWith('/team/api/')) {
         if (request.method !== 'GET') checkOrigin(request);

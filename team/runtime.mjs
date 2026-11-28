@@ -11,7 +11,15 @@ export async function setting(name, required = true) {
   return result;
 }
 export async function openDatabase() {
-  const connectionString = await setting('OPSDECK_DATABASE_URL');
+  let connectionString = await setting('OPSDECK_DATABASE_URL');
+  const password = await setting('OPSDECK_DATABASE_PASSWORD',false);
+  if (password !== undefined) {
+    const url = new URL(connectionString);
+    if (url.password) throw new Error('Configure only one database password source.');
+    if (!password) throw new Error('The database password is empty.');
+    url.password = password;
+    connectionString = url.href;
+  }
   return new pg.Pool({ connectionString, max:10, connectionTimeoutMillis:5000, statement_timeout:8000,
     idle_in_transaction_session_timeout:12000 });
 }

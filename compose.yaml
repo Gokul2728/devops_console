@@ -1,0 +1,91 @@
+name: opsdeck-staging
+
+x-team: &team
+  build: .
+  image: opsdeck-team:staging
+  security_opt:
+    - no-new-privileges:true
+  read_only: true
+  cap_drop:
+    - ALL
+  init: true
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: opsdeck
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_admin_password
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./deploy/10-create-roles.sh:/docker-entrypoint-initdb.d/10-create-roles.sh:ro
+    secrets:
+      - postgres_admin_password
+      - postgres_migrator_password
+      - postgres_runtime_password
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "opsdeck"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+      start_period: 10s
+
+  migrate:
+    <<: *team
+    restart: "no"
+    command: ["node", "team/admin.mjs", "migrate-staging"]
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      OPSDECK_DATABASE_URL: postgresql://opsdeck_migrator@db:5432/opsdeck
+      OPSDECK_DATABASE_PASSWORD_FILE: /run/secrets/postgres_migrator_password
+      OPSDECK_WORKSPACE_NAME: ${OPSDECK_WORKSPACE_NAME:-OpsDeck Staging}
+    secrets:
+      - postgres_migrator_password
+
+  app:
+    <<: *team
+    restart: unless-stopped
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      OPSDECK_ORIGIN: ${OPSDECK_ORIGIN:?Set the staging HTTPS origin in .env}
+      OPSDECK_OIDC_ISSUER: ${OPSDECK_OIDC_ISSUER:?Set the OIDC issuer in .env}
+      OPSDECK_OIDC_CLIENT_ID: ${OPSDECK_OIDC_CLIENT_ID:?Set the OIDC client ID in .env}
+      OPSDECK_OIDC_CLIENT_AUTH: ${OPSDECK_OIDC_CLIENT_AUTH:-client_secret_basic}
+      OPSDECK_BOOTSTRAP_SUBJECT: ${OPSDECK_BOOTSTRAP_SUBJECT:-}
+      OPSDECK_DATABASE_URL: postgresql://opsdeck_runtime@db:5432/opsdeck
+      OPSDECK_DATABASE_PASSWORD_FILE: /run/secrets/postgres_runtime_password
+      OPSDECK_OIDC_CLIENT_SECRET_FILE: /run/secrets/oidc_client_secret
+      OPSDECK_ENCRYPTION_KEYS_FILE: /run/secrets/connection_keys
+    secrets:
+      - postgres_runtime_password
+      - oidc_client_secret
+      - connection_keys
+    ports:
+      - "127.0.0.1:${OPSDECK_HTTP_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8000/healthz',{signal:AbortSignal.timeout(3000)}).then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+
+secrets:
+  postgres_admin_password:
+    file: ./.opsdeck-secrets/postgres-admin
+  postgres_migrator_password:
+    file: ./.opsdeck-secrets/postgres-migrator
+  postgres_runtime_password:
+    file: ./.opsdeck-secrets/postgres-runtime
+  connection_keys:
+    file: ./.opsdeck-secrets/connection-keys.json
+  oidc_client_secret:
+    file: ./.opsdeck-secrets/oidc-client-secret
+
+volumes:
+  postgres_data:

@@ -21,8 +21,11 @@ export async function transaction(pool, job) {
   }
 }
 
-export async function migrate(pool, workspaceName) {
+export async function migrate(pool, workspaceName, { stagingGrants = false } = {}) {
   const migration = await readFile(new URL('./migrations/001_team.sql', import.meta.url), 'utf8');
+  const grants = stagingGrants
+    ? await readFile(new URL('./migrations/staging-runtime-grants.sql', import.meta.url), 'utf8')
+    : null;
   await transaction(pool, async db => {
     await db.query('SELECT pg_advisory_xact_lock(245179616)');
     await db.query('CREATE TABLE IF NOT EXISTS opsdeck_team_migrations (version integer PRIMARY KEY)');
@@ -35,6 +38,7 @@ export async function migrate(pool, workspaceName) {
       "INSERT INTO opsdeck_workspaces (id, slug, name) VALUES ($1, 'primary', $2) ON CONFLICT (slug) DO NOTHING",
       [randomUUID(), workspaceName]
     );
+    if (grants) await db.query(grants);
   });
 }
 
@@ -55,6 +59,12 @@ export function publicConnection(row) {
 export function createStore(pool) {
   const read = (sql, args) => first(pool, sql, args);
   return {
+    async ready() {
+      const result = await pool.query({
+        text:'SELECT version FROM opsdeck_team_migrations WHERE version = 1', query_timeout:2000
+      });
+      return result.rowCount === 1;
+    },
     async saveLogin(browserHash, { state, verifier, nonce }) {
       await pool.query(
         "INSERT INTO opsdeck_login_requests VALUES ($1,$2,$3,$4,now() + interval '10 minutes')",
@@ -71,8 +81,10 @@ export function createStore(pool) {
     login(identity, bootstrapSubject) {
       return transaction(pool, async db => {
         const { issuer, subject, email } = identity;
-        const ws = subject === bootstrapSubject ? await first(db,
-          "SELECT id FROM opsdeck_workspaces WHERE slug = 'primary' FOR UPDATE", []) : null;
+        const bootstrap = subject === bootstrapSubject;
+        if (bootstrap) await db.query('SELECT pg_advisory_xact_lock(245179617)');
+        const ws = bootstrap ? await first(db,
+          "SELECT id FROM opsdeck_workspaces WHERE slug = 'primary'", []) : null;
         const owner = ws && !await first(db,
           'SELECT 1 FROM opsdeck_memberships WHERE workspace_id = $1 LIMIT 1', [ws.id]);
         const invitations = email ? (await db.query(

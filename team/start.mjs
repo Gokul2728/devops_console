@@ -10,8 +10,8 @@ async function start() {
   const { origin, secure } = appOrigin();
   const pool = await openDatabase();
   pool.on('error', () => process.stderr.write('OpsDeck lost an idle database connection.\n'));
-  const check = await pool.query('SELECT version FROM opsdeck_team_migrations WHERE version = 1');
-  if (!check.rowCount) throw new Error('Run the team database migration.');
+  const store = createStore(pool);
+  if (!await store.ready()) throw new Error('Run the team database migration.');
   const authMethod = process.env.OPSDECK_OIDC_CLIENT_AUTH || 'client_secret_basic';
   if (!['client_secret_basic','client_secret_post'].includes(authMethod)) throw new Error('Unsupported OIDC client auth method.');
   const oidc = await connectIdentity({
@@ -20,7 +20,7 @@ async function start() {
   });
   const bootstrapSubject = await setting('OPSDECK_BOOTSTRAP_SUBJECT',false);
   const handler = createTeamHandler({
-    origin,secure,bootstrapSubject,oidc,store:createStore(pool),vault:await openVault(),
+    origin,secure,bootstrapSubject,oidc,store,vault:await openVault(),
     onError:() => process.stderr.write('An OpsDeck team request failed.\n')
   });
   const server = createServer({ requestTimeout:30000,headersTimeout:10000 },async (incoming,outgoing) => {

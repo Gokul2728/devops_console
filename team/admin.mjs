@@ -3,8 +3,9 @@ import { migrate, rekey } from './store.mjs';
 
 const pool = await openDatabase();
 try {
-  if (process.argv[2] === 'migrate') {
-    await migrate(pool,process.env.OPSDECK_WORKSPACE_NAME?.trim() || 'OpsDeck');
+  const task = process.argv[2];
+  if (task === 'migrate' || task === 'migrate-staging') {
+    await migrate(pool,process.env.OPSDECK_WORKSPACE_NAME?.trim() || 'OpsDeck', { stagingGrants:task === 'migrate-staging' });
     process.stdout.write('OpsDeck team database is ready.\n');
   } else if (process.argv[2] === 'rekey') {
     const count = await rekey(pool,await openVault());
