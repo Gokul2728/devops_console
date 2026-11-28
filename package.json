@@ -1,0 +1,18 @@
+{
+  "name": "opsdeck",
+  "version": "0.4.0",
+  "private": true,
+  "type": "module",
+  "engines": {"node": ">=24"},
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "npm run build && node --test",
+    "team:start": "node team/start.mjs",
+    "team:migrate": "node team/admin.mjs migrate",
+    "team:rekey": "node team/admin.mjs rekey"
+  },
+  "dependencies": {
+    "openid-client": "6.9.1",
+    "pg": "8.23.1"
+  }
+}

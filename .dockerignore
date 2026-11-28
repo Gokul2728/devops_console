@@ -1,0 +1,14 @@
+**
+!Dockerfile
+!package.json
+!package-lock.json
+!team/
+!team/**
+!server/
+!server/**
+!public/
+!public/**
+**/.env*
+**/*.key
+**/*.pem
+**/*.sqlite*

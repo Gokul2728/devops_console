@@ -1,0 +1,200 @@
+import assert from 'node:assert/strict';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import pg from 'pg';
+import { createTeamHandler } from '../team/http.mjs';
+import { createStore, migrate, rekey } from '../team/store.mjs';
+import { createVault } from '../team/vault.mjs';
+import { InventoryError } from '../server/digitalocean.mjs';
+
+const origin = 'https://opsdeck.example';
+const issuer = 'https://identity.example';
+const databaseUrl = process.env.OPSDECK_TEST_DATABASE_URL;
+const providerToken = 'dop_v1_fictional-staging-token';
+const nextToken = 'dop_v1_fictional-second-token';
+const key1 = randomBytes(32).toString('base64');
+const initialVault = createVault({ active:'first',keys:{ first:key1 } });
+
+test('versioned vault rejects ciphertext moved to another tenant or connection', () => {
+  const context = { workspace_id:randomUUID(), id:randomUUID(), provider:'digitalocean' };
+  const row = { ...context, ...initialVault.seal(context,providerToken) };
+  assert.notEqual(row.ciphertext,providerToken);
+  assert.equal(initialVault.open(row),providerToken);
+  assert.throws(() => initialVault.open({ ...row,workspace_id:randomUUID() }));
+  assert.throws(() => initialVault.open({ ...row,id:randomUUID() }));
+  assert.throws(() => initialVault.open({ ...row,key_version:'unavailable' }));
+});
+
+test('team HTTP flows enforce membership and resource access against PostgreSQL', { skip:!databaseUrl }, async t => {
+  const schema = 'opsdeck_test_' + randomBytes(8).toString('hex');
+  const root = new pg.Pool({ connectionString:databaseUrl });
+  await root.query('CREATE SCHEMA ' + schema);
+  const role = schema + '_runtime';
+  const db = new pg.Pool({ connectionString:databaseUrl, options:'-c search_path=' + schema });
+  const runtime = new pg.Pool({ connectionString:databaseUrl, options:'-c search_path=' + schema + ' -c role=' + role });
+  t.after(async () => {
+    await Promise.all([runtime.end(),db.end()]);
+    try {
+      await root.query('DROP SCHEMA ' + schema + ' CASCADE');
+      await root.query('DROP ROLE IF EXISTS ' + role);
+    } finally { await root.end(); }
+  });
+  await migrate(db,'OpsDeck Test');
+  await migrate(db,'Duplicate name must not replace the original');
+  await root.query('CREATE ROLE ' + role + ' NOLOGIN');
+  await root.query('GRANT USAGE ON SCHEMA ' + schema + ' TO ' + role);
+  const grants = await readFile(new URL('../team/migrations/staging-runtime-grants.sql',import.meta.url),'utf8');
+  await db.query(grants.replaceAll('opsdeck_runtime',role));
+  for (const sql of [
+    'UPDATE opsdeck_audit_events SET action = action',
+    'DELETE FROM opsdeck_audit_events',
+    'CREATE TABLE unauthorized (id integer)'
+  ]) {
+    await assert.rejects(runtime.query(sql),error => error.code === '42501');
+  }
+
+  let discovered = 0;
+  let pauseInventory;
+  const oidc = {
+    start:async () => ({
+      state:'opaque-state',verifier:'saved-pkce',nonce:'saved-nonce',location:issuer+'/authorize'
+    }),
+    complete:async (url,check) => {
+      assert.equal(check.verifier,'saved-pkce');
+      assert.equal(check.nonce,'saved-nonce');
+      if (url.searchParams.get('state') !== check.state) throw new Error('bad state');
+      const subject = url.searchParams.get('code');
+      return { subject,issuer,email:subject === 'unverified' ? null : subject + '@example.com' };
+    }
+  };
+  const handle = createTeamHandler({
+    origin,bootstrapSubject:'owner',store:createStore(runtime),vault:initialVault,oidc,
+    listDroplets:async (token) => {
+      discovered++;
+      if (pauseInventory) await pauseInventory();
+      if (![providerToken,nextToken].includes(token)) throw new InventoryError('fixture must not return',424,'credentials');
+      return [{ id:12,name:'staging-droplet',region:'blr1',state:'Running',size:'s-small',rootSecret:'never-return' }];
+    },
+    onError:() => { throw new Error('unexpected server error'); }
+  });
+  async function call(path, { method = 'GET', cookie, body, source = origin, headers = {} } = {}) {
+    return handle(new Request(origin + path,{ method, headers:{
+      ...(cookie ? { Cookie:cookie } : {}), ...(method === 'GET' ? {} : { Origin:source }),
+      ...(body ? { 'Content-Type':'application/json' } : {}), ...headers
+    }, body:body ? JSON.stringify(body) : undefined }));
+  }
+  const cookieOf = (response,name) => response.headers.getSetCookie().find(value => value.startsWith(name+'='))?.split(';')[0];
+  async function login(name) {
+    const begin = await call('/auth/login',{ method:'POST' });
+    assert.equal(begin.status,303);
+    const browser = cookieOf(begin,'__Host-opsdeck_login');
+    const redirect = '/auth/callback?state=opaque-state&code=' + name;
+    const done = await call(redirect,{ cookie:browser });
+    assert.equal(done.status,303);
+    const repeat = await call(redirect,{ cookie:browser });
+    assert.equal(repeat.headers.get('location'),'/?signIn=expired');
+    return { cookie:cookieOf(done,'__Host-opsdeck_session'), location:done.headers.get('location') };
+  }
+
+  assert.deepEqual(await (await call('/healthz')).json(),{status:'ready'});
+  assert.equal((await call('/team/api/me',{ headers:{'oai-authenticated-user-id':'owner'} })).status,401);
+  assert.equal((await call('/auth/login',{method:'POST',source:'https://other.example'})).status,403);
+  assert.equal((await login('stranger')).location,'/?signIn=invite');
+  const owner = (await login('owner')).cookie;
+  assert.ok(owner);
+  const ownerInfo = await (await call('/team/api/me',{cookie:owner})).json();
+  const workspace = ownerInfo.workspaces[0];
+  assert.equal(workspace.role,'owner');
+  assert.equal(workspace.name,'OpsDeck Test');
+  assert.equal((await call('/',{cookie:owner})).status,200);
+  assert.equal((await call('/demo',{cookie:owner})).status,200);
+  const rootPath = '/team/api/workspaces/' + workspace.id;
+
+  for (const [name,role] of [['viewer','viewer'],['operator','operator'],['unverified','admin']]) {
+    assert.equal((await call(rootPath+'/invitations',{method:'PUT',cookie:owner,body:{email:name+'@example.com',role}})).status,200);
+  }
+  assert.equal((await login('unverified')).location,'/?signIn=invite');
+  const viewer = (await login('viewer')).cookie;
+  const operator = (await login('operator')).cookie;
+  const viewerId = (await (await call('/team/api/me',{cookie:viewer})).json()).user.id;
+  const operatorId = (await (await call('/team/api/me',{cookie:operator})).json()).user.id;
+  const body = {label:'Sandbox',environment:'staging',token:providerToken};
+  assert.equal((await call(rootPath+'/connections',{method:'POST',cookie:viewer,body})).status,403);
+  assert.equal((await call(rootPath+'/connections',{method:'POST',cookie:owner,body,source:'https://other.example'})).status,403);
+  assert.equal(discovered,0);
+
+  const created = await call(rootPath+'/connections',{method:'POST',cookie:owner,body});
+  assert.equal(created.status,201);
+  assert.equal(created.headers.get('cache-control'),'no-store');
+  const info = (await created.json()).connection;
+  const path = rootPath+'/connections/'+info.id;
+  assert.equal(info.resources[0].name,'staging-droplet');
+  assert.doesNotMatch(JSON.stringify(info),/never-return|fictional-staging|ciphertext/);
+  const before = (await db.query('SELECT * FROM opsdeck_connections WHERE id=$1',[info.id])).rows[0];
+  assert.equal(initialVault.open(before),providerToken);
+  assert.doesNotMatch(JSON.stringify(before),/fictional-staging/);
+
+  assert.deepEqual((await (await call(rootPath+'/connections',{cookie:viewer})).json()).connections,[]);
+  assert.equal((await call(path+'/access/'+viewerId,{method:'PUT',cookie:owner})).status,200);
+  assert.equal((await call(path+'/access/'+operatorId,{method:'PUT',cookie:owner})).status,200);
+  assert.equal((await (await call(rootPath+'/connections',{cookie:viewer})).json()).connections[0].id,info.id);
+  assert.equal((await call(path+'/refresh',{method:'POST',cookie:viewer})).status,403);
+  assert.equal((await call(path+'/refresh',{method:'POST',cookie:operator})).status,200);
+  assert.equal((await call(path+'/refresh',{method:'POST',cookie:owner})).status,200);
+
+  const secondWorkspace = randomUUID();
+  await db.query('INSERT INTO opsdeck_workspaces VALUES ($1,$2,$3)',[secondWorkspace,'other','Other']);
+  await db.query("INSERT INTO opsdeck_memberships VALUES ($1,$2,'operator')",[secondWorkspace,viewerId]);
+  const secondPath = '/team/api/workspaces/'+secondWorkspace;
+  assert.equal((await call(secondPath+'/connections',{cookie:operator})).status,404);
+  assert.equal((await call(secondPath+'/connections/'+info.id+'/refresh',{method:'POST',cookie:viewer})).status,404);
+  assert.equal((await call(path+'/refresh/'+viewerId,{method:'DELETE',cookie:owner})).status,404);
+  assert.equal((await call(path,{method:'PUT',cookie:owner,body:{token:'fixture-rejected-provider-token'}})).status,424);
+  const old = (await db.query('SELECT * FROM opsdeck_connections WHERE id=$1',[info.id])).rows[0];
+  assert.equal(initialVault.open(old),providerToken);
+  assert.equal(old.id,info.id);
+  const rotated = await call(path,{method:'PUT',cookie:owner,body:{token:nextToken}});
+  assert.equal(rotated.status,200);
+  assert.equal((await rotated.json()).connection.id,info.id);
+
+  let entered, finish;
+  const pending = new Promise(resolve => { entered = resolve; });
+  const continuing = new Promise(resolve => { finish = resolve; });
+  pauseInventory = async () => { entered(); await continuing; };
+  const inFlight = call(path+'/refresh',{method:'POST',cookie:operator});
+  await pending;
+  assert.equal((await call(path+'/access/'+operatorId,{method:'DELETE',cookie:owner})).status,200);
+  finish();
+  assert.equal((await inFlight).status,404);
+  pauseInventory = undefined;
+  assert.deepEqual((await (await call(rootPath+'/connections',{cookie:operator})).json()).connections,[]);
+
+  const newVault = createVault({active:'second',keys:{first:key1,second:randomBytes(32).toString('base64')}});
+  assert.equal(await rekey(db,newVault),1);
+  const resealed = (await db.query('SELECT * FROM opsdeck_connections WHERE id=$1',[info.id])).rows[0];
+  assert.equal(resealed.key_version,'second');
+  assert.equal(newVault.open(resealed),nextToken);
+  const events = (await (await call(rootPath+'/audit',{cookie:owner})).json()).events;
+  assert.ok(events.some(event => event.action==='connection.rotate' && event.outcome==='failure'));
+  assert.ok(events.some(event => event.action==='connection.revoke'));
+  assert.doesNotMatch(JSON.stringify(events),/fictional|never-return/);
+  assert.equal((await call(rootPath+'/audit',{cookie:viewer})).status,403);
+  assert.equal((await call(rootPath+'/members/'+viewerId,{method:'PATCH',cookie:owner,body:{role:null}})).status,400);
+  assert.equal((await call(rootPath+'/members/'+viewerId,{method:'DELETE',cookie:owner})).status,200);
+  assert.equal((await call(rootPath+'/connections',{cookie:viewer})).status,404);
+  assert.equal((await call('/auth/logout',{method:'POST',cookie:owner})).status,303);
+  assert.equal((await call('/team/api/me',{cookie:owner})).status,401);
+});
+
+
+test('readiness hides database errors', async () => {
+  const handler = createTeamHandler({
+    origin,store:{ready:async () => { throw new Error('private database details'); }},
+    oidc:{},vault:initialVault
+  });
+  const result = await handler(new Request(origin + '/healthz'));
+  assert.equal(result.status,503);
+  assert.deepEqual(await result.json(),{status:'unavailable'});
+  assert.equal(result.headers.get('cache-control'),'no-store');
+});

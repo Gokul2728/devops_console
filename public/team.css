@@ -1,0 +1,31 @@
+.team-header { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; background:var(--bar); padding:12px max(18px,calc((100vw - 1180px) / 2)); border-bottom:1px solid var(--line); }
+.team-brand { display:inline-flex; gap:9px; align-items:center; font-weight:750; font-size:1.15rem; }
+.team-header form { display:inline; }
+#team-main { width:min(100%,1180px); margin:auto; padding:24px 18px 64px; }
+.team-login { margin:5vh auto 0; width:min(100%,440px); padding:25px; }
+.team-login p { margin-block:10px; color:var(--muted); }
+.team-login h1 { margin:0; font-size:1.5rem; }
+.team-page-head { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:12px; margin-bottom:18px; }
+.team-page-head p, .team-section p { color:var(--muted); }
+.team-section { margin-bottom:18px; }
+.team-section h2 { font-size:1.1rem; }
+.team-section-body { padding:0 15px 15px; }
+.team-actions { display:flex; flex-wrap:wrap; gap:8px; margin-block:12px; }
+.team-controls { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.team-control { display:grid; gap:5px; }
+.team-control label, .team-control > span { color:var(--muted); font-size:.9rem; }
+.team-control input, .team-control select, .team-select { max-width:100%; background:var(--page); color:var(--text); border:1px solid var(--line); border-radius:7px; padding:7px 9px; }
+.team-form { display:grid; gap:12px; }
+.team-form .team-control input, .team-form .team-control select { width:100%; }
+.team-dialog-body { padding:14px 16px 16px; }
+.team-feedback { color:var(--red); min-height:1.4em; }
+.team-members { display:grid; gap:8px; margin-block:10px; }
+.team-member { display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; align-items:center; border-bottom:1px solid var(--line); padding-bottom:8px; overflow-wrap:anywhere; }
+.team-table { overflow-x:auto; }
+.team-table table { width:100%; border-collapse:collapse; text-align:left; font-size:.9rem; }
+.team-table td, .team-table th { padding:7px 8px; border-bottom:1px solid var(--line); }
+.team-table th { color:var(--muted); }
+@media (max-width:550px) {
+  #team-main { padding-inline:12px; }
+  .team-header { padding-inline:12px; }
+}
