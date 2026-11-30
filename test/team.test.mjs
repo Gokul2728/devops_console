@@ -113,7 +113,8 @@ test('team HTTP flows enforce membership and resource access against PostgreSQL'
   const cookieOf = (response,name) => response.headers.getSetCookie().find(value => value.startsWith(name+'='))?.split(';')[0];
   async function login(name) {
     const begin = await call('/auth/login',{ method:'POST' });
-    assert.equal(begin.status,303);
+    assert.equal(begin.status,200);
+    assert.deepEqual(await begin.json(),{location:issuer+'/authorize'});
     const browser = cookieOf(begin,'__Host-opsdeck_login');
     const redirect = '/auth/callback?state=opaque-state&code=' + name;
     const done = await call(redirect,{ cookie:browser });

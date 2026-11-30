@@ -95,7 +95,7 @@ export function createTeamHandler({ origin, secure = true, bootstrapSubject, sto
       const attempt = newToken();
       const { location, ...checks } = await oidc.start();
       await store.saveLogin(hash(attempt),checks);
-      return redirect(location,[cookie(loginName,attempt,600)]);
+      return json({ location },200,{ 'Set-Cookie':cookie(loginName,attempt,600) });
     }
     if (url.pathname === '/auth/callback') {
       method(request,'GET');

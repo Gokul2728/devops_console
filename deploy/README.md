@@ -55,7 +55,7 @@ Keep the migration identity's `OPSDECK_DATABASE_URL` in the protected env file. 
    - `OPSDECK_BOOTSTRAP_SUBJECT` for the first owner; remove it after the owner signs in. Set `OPSDECK_OIDC_CLIENT_AUTH` only if you need to override `client_secret_basic`.
 
    If you use `_FILE` variables, mount the corresponding files where the container's `node` user can read them. Do not pass credentials as build arguments or bake them into the image. The warning about unused build arguments is expected: the image reads these settings at runtime.
-3. Save the settings and verify with `curl --fail --silent --show-error https://<app-host>/healthz`. Expect `{"status":"ready"}`.
+3. Save the settings and verify with `curl --fail --silent --show-error https://<app-host>/healthz`. Expect `{"status":"ready"}`. Open the dashboard and click **Sign in** to verify that the browser reaches your identity provider.
 
 If CapRover reports a successful deployment but HTTPS returns 502, check the running service, not just the image build log. On the CapRover host (a Docker Swarm manager), run `docker service ls` and copy the app's exact name from the **NAME** column. It may be the app name itself or `srv-captain--APP_NAME` (two hyphens). Replace `SERVICE_NAME` below with the name you found:
 

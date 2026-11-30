@@ -169,12 +169,19 @@ document.addEventListener('change',event => {
 });
 document.addEventListener('submit',async event => {
   const form = event.target;
-  if (!['connection-form','invite-form'].includes(form.id)) return;
+  if (!['login-form','connection-form','invite-form'].includes(form.id)) return;
   event.preventDefault();
   const button = form.querySelector('button[type=submit],button');
   button.disabled = true;
-  const values = Object.fromEntries(new FormData(form));
   try {
+    if (form.id === 'login-form') {
+      const { location:destination } = await api(form.action,'POST');
+      const authorize = new URL(destination);
+      if (authorize.protocol !== 'https:') throw new Error('Invalid identity provider URL.');
+      location.assign(authorize.href);
+      return;
+    }
+    const values = Object.fromEntries(new FormData(form));
     if (form.id === 'invite-form') {
       await api(workspacePath('/invitations'),'PUT',values);
       await loadWorkspace();
@@ -189,7 +196,8 @@ document.addEventListener('submit',async event => {
     if (form.isConnected) dialog.close();
     await loadWorkspace();
   } catch (error) {
-    if (error.status === 401) {
+    if (form.id === 'login-form') document.querySelector('#login-message').textContent = error.message;
+    else if (error.status === 401) {
       if (dialog.open) dialog.close();
       signedOut();
     } else if (form.id === 'connection-form') form.querySelector('#form-status').textContent = error.message;
