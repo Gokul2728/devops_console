@@ -41,5 +41,5 @@ export function inventoryOverview(connections, role) {
     (canManage(role) ? button('connect','Connect DigitalOcean') : '') + '</div>' +
     (body || '<p class="panel team-empty">' + empty + '</p>') + '</section>' +
     '<section aria-label="Other integrations" class="team-integrations"><h2>Other integrations</h2>' +
-    '<p>Databases, deployments and monitoring <span>Not connected</span></p></section>';
+    '<p>Monitoring <span>Not connected</span></p></section>';
 }

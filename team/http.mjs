@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { listDroplets as providerInventory } from '../server/digitalocean.mjs';
 import { connectionActions } from './connections.mjs';
+import { sourceActions } from './sources.mjs';
 import { memberActions, verifiedEmail } from './members.mjs';
 import { TeamError } from './errors.mjs';
 
@@ -9,6 +10,7 @@ const uuid = '[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}';
 const routePattern = new RegExp('^/team/api/workspaces/(' + uuid + ')(/.*)$');
 const connectionPattern = new RegExp('^/connections/(' + uuid + ')(?:/(refresh|access)(?:/(' + uuid + '))?)?$');
 const memberPattern = new RegExp('^/members/(' + uuid + ')$');
+const sourcePattern = new RegExp('^/sources/(' + uuid + ')(?:/(metadata|query|history|jobs|access)(?:/(' + uuid + '))?)?$');
 const hash = token => createHash('sha256').update(token).digest('hex');
 const newToken = () => randomBytes(32).toString('base64url');
 const securityHeaders = {
@@ -24,6 +26,7 @@ const assets = {
   '/team.css': ['team.css','text/css; charset=utf-8'],
   '/team.js': ['team.js','text/javascript; charset=utf-8'],
   '/team-inventory.js': ['team-inventory.js','text/javascript; charset=utf-8'],
+  '/team-sources.js': ['team-sources.js','text/javascript; charset=utf-8'],
   '/app.js': ['app.js','text/javascript; charset=utf-8'],
   '/connected.js': ['connected.js','text/javascript; charset=utf-8'],
   '/demo.js': ['demo.js','text/javascript; charset=utf-8'],
@@ -72,10 +75,11 @@ async function readJson(request) {
 function method(request, ...allowed) {
   if (!allowed.includes(request.method)) throw new TeamError(405,'This method is unavailable.');
 }
-export function createTeamHandler({ origin, secure = true, bootstrapSubject, store, oidc, vault, listDroplets = providerInventory,
+export function createTeamHandler({ origin, secure = true, bootstrapSubject, store, oidc, vault, registry, sourceAdapters, listDroplets = providerInventory,
   onError = () => {} }) {
   const connection = connectionActions(store,vault,listDroplets);
   const members = memberActions(store);
+  const sources = sourceActions(store,vault,registry,sourceAdapters);
   const sessionName = (secure ? '__Host-' : '') + 'opsdeck_session';
   const loginName = (secure ? '__Host-' : '') + 'opsdeck_login';
   const cookie = (name, value, max) => name + '=' + value + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=' + max + (secure ? '; Secure' : '');
@@ -130,6 +134,34 @@ export function createTeamHandler({ origin, secure = true, bootstrapSubject, sto
   }
   async function workspaceRequest(request, user, workspace, path) {
     const actor = user.id;
+    if (path === '/sources' || path.startsWith('/sources/')) {
+      const ctx = {actor,workspace,signal:request.signal,reauthenticate:() => authenticate(request)};
+      if (path === '/sources') {
+        method(request,'GET','POST');
+        return request.method === 'GET' ? json(await sources.list(ctx)) : json(await sources.create(ctx,await readJson(request)),201);
+      }
+      if (path === '/sources/test') {
+        method(request,'POST');
+        return json(await sources.test(ctx,await readJson(request)));
+      }
+      const match = path.match(sourcePattern);
+      if (!match) throw new TeamError(404,'Source route not found.');
+      const [,id,action,member] = match;
+      if (!action) {
+        method(request,'PUT','DELETE');
+        if (request.method === 'PUT') return json(await sources.rotate(ctx,id,await readJson(request)));
+        await sources.remove(ctx,id);
+      } else if (action === 'access') {
+        if (!member) { method(request,'GET'); return json(await sources.access(ctx,id)); }
+        method(request,'PUT','DELETE');
+        await sources.grant(ctx,id,member,request.method === 'DELETE' ? 'none' : (await readJson(request)).level);
+      } else {
+        if (member) throw new TeamError(404,'Source route not found.');
+        method(request,'POST');
+        return json(await sources.read(ctx,id,action,await readJson(request)));
+      }
+      return json({ok:true});
+    }
     if (path === '/connections') {
       method(request,'GET','POST');
       return request.method === 'GET' ? json({ connections:await connection.list(actor,workspace) }) :
@@ -175,6 +207,7 @@ export function createTeamHandler({ origin, secure = true, bootstrapSubject, sto
       const next = request.method === 'PATCH' ? (await readJson(request)).role : null;
       if (request.method === 'PATCH' && typeof next !== 'string') throw new TeamError(400,'Choose a valid role.');
       await members.change(actor,workspace,person[1],next);
+      sources.cancelMember(workspace,person[1]);
       return json({ ok:true });
     }
     if (path === '/audit') {

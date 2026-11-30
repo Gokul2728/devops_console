@@ -1,7 +1,10 @@
 import { button, canManage, date, esc, inventoryOverview, table } from './team-inventory.js';
+import { mountSources } from './team-sources.js';
 
 const main = document.querySelector('#team-main');
 const dialog = document.querySelector('#team-dialog');
+let disposeSources;
+let sourcePreference = {};
 const roles = ['admin','operator','viewer','auditor','approver'];
 const canAudit = role => ['owner','auditor'].includes(role);
 const state = { user:null, workspaces:[], workspace:null, requestId:0, connections:[], members:[], invitations:[], events:[] };
@@ -10,10 +13,11 @@ const browserRole = () => state.workspace?.role;
 const workspacePath = suffix => '/team/api/workspaces/' + state.workspace.id + suffix;
 const connectionPath = (id, suffix = '') => workspacePath('/connections/' + id + suffix);
 
-async function api(path, method = 'GET', values) {
+async function api(path, method = 'GET', values, signal) {
   const response = await fetch(path,{
     method, cache:'no-store', headers:{ Accept:'application/json', ...(values ? { 'Content-Type':'application/json' } : {}) },
-    body:values ? JSON.stringify(values) : undefined, signal:AbortSignal.timeout(25000)
+    body:values ? JSON.stringify(values) : undefined,
+    signal:signal ? AbortSignal.any([signal,AbortSignal.timeout(35000)]) : AbortSignal.timeout(25000)
   });
   if (!response.headers.get('content-type')?.includes('application/json')) {
     throw Object.assign(new Error('Unexpected server response (HTTP ' + response.status + ').'),{ status:response.status });
@@ -38,6 +42,8 @@ function memberPanels() {
     '<div class="team-members">' + memberRows + '</div>' + (pending ? '<h3>Pending invitations</h3><div class="team-members">' + pending + '</div>' : ''));
 }
 function render(loadState = 'ready', errorMessage = '') {
+  disposeSources?.();
+  disposeSources = undefined;
   const workspace = state.workspace;
   if (!workspace) {
     main.innerHTML = '<section class="panel team-login"><h1>No workspace access</h1><p>Ask a workspace owner for an invitation.</p></section>';
@@ -52,10 +58,15 @@ function render(loadState = 'ready', errorMessage = '') {
     content = '<section role="alert" class="panel team-empty"><h2>Workspace overview unavailable</h2><p>' +
       esc(errorMessage) + ' Use Reload overview to try again.</p></section>';
   } else {
-    content = inventoryOverview(state.connections,role) + (role === 'owner' ? memberPanels() : '') +
+    content = inventoryOverview(state.connections,role) +
+      (['owner','admin','operator','viewer'].includes(role) ? '<section id="team-sources" class="panel team-section" aria-label="Data sources"></section>' : '') +
+      (role === 'owner' ? memberPanels() : '') +
       (canAudit(role) ? wrap('Audit events','Most recent workspace activity.',
-        state.events.length ? table(['Time','Actor','Action','Target','Outcome'], state.events.map(e =>
-          [date(e.occurred_at),e.email || e.actor_id,e.action,e.object_id,e.outcome])) : '<p>No events recorded.</p>') : '');
+        state.events.length ? table(['Time','Actor','Action','Target','Outcome','Read evidence'], state.events.map(e =>
+          [date(e.occurred_at),e.email || e.actor_id,e.action,e.object_id,e.outcome,
+            e.details?.correlationId ? [e.details.engine,e.details.object,
+              e.details.elapsedMs != null ? e.details.elapsedMs+' ms' : '',e.details.correlationId].filter(Boolean).join(' · ') : '—'])) :
+          '<p>No events recorded.</p>') : '');
   }
   const focus = document.activeElement?.id;
   main.innerHTML = '<div class="team-page-head"><div><p>Team workspace · ' + esc(role) + '</p><h1>' +
@@ -63,6 +74,8 @@ function render(loadState = 'ready', errorMessage = '') {
     '<button type="button" class="btn" id="reload-overview" data-act="reload">Reload overview</button></div></div>' +
     '<p role="status" class="team-feedback" id="team-status"></p>' + content;
   if (['workspace-select','reload-overview'].includes(focus)) document.getElementById(focus).focus();
+  const desk = document.querySelector('#team-sources');
+  if (desk) disposeSources=mountSources(desk,{workspace,members:state.members,api,onUnauthorized:signedOut,preference:sourcePreference});
 }
 function status(message, isError = false) {
   const note = document.querySelector('#team-status');
@@ -160,8 +173,20 @@ document.addEventListener('click',event => {
 });
 document.addEventListener('change',event => {
   if (event.target.id !== 'workspace-select') return;
+  if (location.hash.startsWith('#/sources/')) history.replaceState(null,'',location.pathname+location.search);
+  sourcePreference = {};
   state.workspace = state.workspaces.find(w => w.id === event.target.value);
   void loadWorkspace();
+});
+function linkedWorkspace() {
+  const [,kind,workspace,id] = location.hash.slice(1).split('/');
+  if (kind !== 'sources' || !id) return;
+  const match = state.workspaces.find(w=>w.id===workspace);
+  if (match) { sourcePreference={id}; return match; }
+}
+window.addEventListener('hashchange',()=>{
+  const workspace=linkedWorkspace();
+  if (state.user && workspace) { state.workspace=workspace; void loadWorkspace(); }
 });
 document.addEventListener('submit',async event => {
   const form = event.target;
@@ -200,6 +225,9 @@ document.addEventListener('submit',async event => {
   } finally { button.disabled = false; }
 });
 function signedOut() {
+  disposeSources?.();
+  disposeSources = undefined;
+  sourcePreference = {};
   state.requestId++;
   Object.assign(state,{ user:null,workspaces:[],workspace:null,connections:[],members:[],invitations:[],events:[] });
   document.querySelector('#account').replaceChildren();
@@ -216,7 +244,7 @@ try {
   const result = await api('/team/api/me');
   state.user = result.user;
   state.workspaces = result.workspaces;
-  state.workspace = state.workspaces[0] ?? null;
+  state.workspace = linkedWorkspace() ?? state.workspaces[0] ?? null;
   document.querySelector('#account').innerHTML = '<form method="post" action="/auth/logout"><button class="btn">Sign out</button></form>';
   await loadWorkspace();
 } catch (error) {

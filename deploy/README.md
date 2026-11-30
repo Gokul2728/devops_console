@@ -37,6 +37,8 @@ Back up the PostgreSQL data and retain the connection encryption keyring separat
 
 ## CapRover
 
+**Upgrading from v0.4 A:** B-C requires control-plane migration version 2 before app startup, even if no sources are registered. Follow the [Team sources upgrade and enrollment guide](sources.md). Keep your existing vault keyring, database CA and verified connection settings.
+
 Deploying with `captain-definition` builds the OpsDeck app image only; it does not start the Compose database or run migrations. Provision a PostgreSQL database reachable from the app on a private network. Before starting the app, run the migration once from a checkout on a trusted host that can reach the database:
 
 ```sh

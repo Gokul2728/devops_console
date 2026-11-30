@@ -53,3 +53,20 @@
   #team-main { padding-inline:12px; }
   .team-header { padding-inline:12px; }
 }
+#team-sources { padding:16px; }
+#team-sources h3, #team-sources h4 { margin:12px 0 8px; }
+#team-sources .team-form, #team-sources [data-grant] { margin:12px 0; }
+#team-sources .btn[aria-pressed="true"] { border-color:var(--accent); color:var(--accent); }
+.source-toolbar { display:flex; flex-wrap:wrap; align-items:baseline; gap:8px 16px; margin-top:12px; }
+.source-toolbar span { color:var(--muted); font-size:.875rem; }
+.source-code, #team-sources textarea { overflow:auto; max-width:100%; max-height:24rem; font: .9rem/1.5 var(--mono); }
+#team-sources textarea { padding:8px; color:var(--text); background:var(--page); border:1px solid var(--line); }
+.source-run { padding:12px; margin-block:8px; overflow-wrap:anywhere; }
+.source-run a { text-decoration:underline; }
+.source-children { padding-inline-start:16px; border-inline-start:1px solid var(--line); overflow-wrap:anywhere; }
+.source-sql { position:relative; display:grid; }
+.source-sql pre, #team-sources .source-sql textarea { margin:0; border:1px solid transparent; padding:8px; font:.9rem/1.5 var(--mono); white-space:pre-wrap; overflow-wrap:anywhere; }
+.source-sql pre { position:absolute; inset:0; overflow:hidden; background:var(--page); color:var(--text); pointer-events:none; }
+.source-sql pre b { color:var(--accent); font-weight:normal; }
+#team-sources .source-sql textarea { position:relative; min-height:6rem; resize:vertical; border-color:var(--line); background:transparent; color:transparent; caret-color:var(--text); }
+@media (forced-colors:active) { .source-sql pre { display:none; } #team-sources .source-sql textarea { color:CanvasText; } }

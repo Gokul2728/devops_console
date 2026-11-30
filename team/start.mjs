@@ -5,6 +5,8 @@ import { appOrigin, ConfigurationError, openDatabase, openVault, setting } from 
 import { connectIdentity } from './oidc.mjs';
 import { createStore } from './store.mjs';
 import { createTeamHandler } from './http.mjs';
+import pg from 'pg';
+import { loadTargetRegistry } from './target-registry.mjs';
 
 async function startupCheck(message, check) {
   try {
@@ -30,6 +32,8 @@ async function start() {
   };
   const bootstrapSubject = await setting('OPSDECK_BOOTSTRAP_SUBJECT',false);
   const vault = await startupCheck('Invalid OPSDECK_ENCRYPTION_KEYS. Check the keyring JSON and active key.',openVault);
+  const registry = await startupCheck('Check OPSDECK_TARGET_REGISTRY and its mounted files.',async () =>
+    loadTargetRegistry(await setting('OPSDECK_TARGET_REGISTRY',false),new pg.Client(pool.options).connectionParameters));
   const ready = await startupCheck(
     'PostgreSQL readiness check failed. Check database connectivity, credentials, permissions, and migration.',
     () => store.ready()
@@ -40,7 +44,7 @@ async function start() {
     () => connectIdentity(identity)
   );
   const handler = createTeamHandler({
-    origin,secure,bootstrapSubject,oidc,store,vault,
+    origin,secure,bootstrapSubject,oidc,store,vault,registry,
     onError:() => process.stderr.write('An OpsDeck team request failed.\n')
   });
   const server = createServer({ requestTimeout:30000,headersTimeout:10000 },async (incoming,outgoing) => {
@@ -52,7 +56,9 @@ async function start() {
       const url = new URL(origin + incoming.url);
       const method = incoming.method || 'GET';
       const body = ['GET','HEAD'].includes(method) ? undefined : Readable.toWeb(incoming);
-      const request = new Request(url,{ method,headers:incoming.headers,body,duplex:body ? 'half' : undefined });
+      const controller = new AbortController();
+      outgoing.once('close',() => { if (!outgoing.writableFinished) controller.abort(); });
+      const request = new Request(url,{ method,headers:incoming.headers,body,duplex:body ? 'half' : undefined,signal:controller.signal });
       const result = await handler(request);
       for (const [name,value] of result.headers) {
         if (name !== 'set-cookie') outgoing.setHeader(name,value);

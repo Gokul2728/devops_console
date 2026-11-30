@@ -55,7 +55,7 @@ export function memberActions(store) {
     },
     events(actor, workspace) {
       return store.within(actor,workspace,['owner','auditor'],async db =>
-        (await db.query(`SELECT e.id,e.actor_id,u.email,e.action,e.object_id,e.outcome,e.occurred_at
+        (await db.query(`SELECT e.id,e.actor_id,u.email,e.action,e.object_id,e.outcome,e.occurred_at,e.details
           FROM opsdeck_audit_events e JOIN opsdeck_users u ON u.id=e.actor_id
           WHERE e.workspace_id=$1 ORDER BY e.id DESC LIMIT 100`,[workspace])).rows);
     }
