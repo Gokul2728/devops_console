@@ -22,6 +22,8 @@ Run `node scripts/build.mjs && node --test` on Node.js 24. The build embeds the 
 
 Use the standalone Node server with PostgreSQL, an HTTPS reverse proxy, and a trusted OIDC provider. This runtime serves the team console at `/` and the demo at `/demo`. DigitalOcean Droplet inventory is the first shared provider. The hosted v0.3 Worker and its D1 database have separate configuration and credential storage.
 
+See the [delivery roadmap](ROADMAP.md) for the next live Team overview, read-only database and deployment integrations, monitoring, controlled operations, and the phased frontend design review.
+
 ### Deploy
 
 For a single staging server, use the [Docker Compose deployment](deploy/README.md). If you deploy with CapRover, follow the [CapRover setup and 502 checks](deploy/README.md#caprover) as well as the database and OIDC requirements below.
