@@ -23,6 +23,7 @@ const assets = {
   '/styles.css': ['styles.css','text/css; charset=utf-8'],
   '/team.css': ['team.css','text/css; charset=utf-8'],
   '/team.js': ['team.js','text/javascript; charset=utf-8'],
+  '/team-inventory.js': ['team-inventory.js','text/javascript; charset=utf-8'],
   '/app.js': ['app.js','text/javascript; charset=utf-8'],
   '/connected.js': ['connected.js','text/javascript; charset=utf-8'],
   '/demo.js': ['demo.js','text/javascript; charset=utf-8'],

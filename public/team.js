@@ -1,14 +1,11 @@
+import { button, canManage, date, esc, inventoryOverview, table } from './team-inventory.js';
+
 const main = document.querySelector('#team-main');
 const dialog = document.querySelector('#team-dialog');
 const roles = ['admin','operator','viewer','auditor','approver'];
-const canManage = role => ['owner','admin'].includes(role);
-const canRefresh = role => ['owner','admin','operator'].includes(role);
 const canAudit = role => ['owner','auditor'].includes(role);
 const state = { user:null, workspaces:[], workspace:null, requestId:0, connections:[], members:[], invitations:[], events:[] };
-const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
-const button = (action,title,id = '') => '<button type="button" class="btn" data-act="' + action + '" data-id="' + esc(id) + '">' + esc(title) + '</button>';
 const options = (values, selected) => values.map(value => '<option' + (value === selected ? ' selected' : '') + '>' + esc(value) + '</option>').join('');
-const date = value => value ? new Date(value).toLocaleString() : '—';
 const browserRole = () => state.workspace?.role;
 const workspacePath = suffix => '/team/api/workspaces/' + state.workspace.id + suffix;
 const connectionPath = (id, suffix = '') => workspacePath('/connections/' + id + suffix);
@@ -18,27 +15,15 @@ async function api(path, method = 'GET', values) {
     method, cache:'no-store', headers:{ Accept:'application/json', ...(values ? { 'Content-Type':'application/json' } : {}) },
     body:values ? JSON.stringify(values) : undefined, signal:AbortSignal.timeout(25000)
   });
+  if (!response.headers.get('content-type')?.includes('application/json')) {
+    throw Object.assign(new Error('Unexpected server response (HTTP ' + response.status + ').'),{ status:response.status });
+  }
   const result = await response.json();
   if (!response.ok) throw Object.assign(new Error(result.error || 'Request failed.'),{ status:response.status });
   return result;
 }
 const heading = (title, body) => '<div class="panel-head"><div><h2>' + esc(title) + '</h2>' + (body ? '<p>' + esc(body) + '</p>' : '') + '</div></div>';
 const wrap = (title, description, inner) => '<section class="panel team-section">' + heading(title,description) + '<div class="team-section-body">' + inner + '</div></section>';
-function table(headers, rows) {
-  return '<div class="team-table"><table><thead><tr>' + headers.map(h => '<th scope="col">' + esc(h) + '</th>').join('') +
-    '</tr></thead><tbody>' + rows.map(row => '<tr>' + row.map(v => '<td>' + esc(v) + '</td>').join('') + '</tr>').join('') + '</tbody></table></div>';
-}
-function connectionCard(item, role) {
-  const note = item.accessError ? '<p role="status">' + esc(item.accessError) + ' · Showing the last successful results.</p>' : '';
-  const controls = (canRefresh(role) ? button('refresh','Refresh',item.id) : '') +
-    (canManage(role) ? button('rotate','Replace token',item.id) + button('access','Member access',item.id) + button('remove','Disconnect',item.id) : '');
-  return wrap(item.label, 'DigitalOcean · ' + item.environment,
-    '<p>Last checked ' + esc(date(item.checkedAt)) + ' · ' + esc(item.count) + ' Droplets' +
-    (item.credentialExpiresAt ? ' · Token expires ' + esc(date(item.credentialExpiresAt)) : '') + '</p>' + note +
-    (controls ? '<div class="team-actions">' + controls + '</div>' : '') +
-    (item.resources.length < item.count ? '<p>Showing the first ' + esc(item.resources.length) + ' Droplets.</p>' : '') +
-    (item.resources.length ? table(['Droplet','ID','Region','Status','Plan'],item.resources.map(r => [r.name,r.id,r.region,r.state,r.size])) : '<p>No Droplets returned.</p>'));
-}
 function memberPanels() {
   const memberRows = state.members.map(m => '<div class="team-member"><span>' + esc(m.email || m.id) + '</span><div class="team-controls">' +
     (m.role === 'owner' ? '<span>owner</span>' : '<select class="team-select" data-role-for="' + esc(m.id) +
@@ -52,7 +37,7 @@ function memberPanels() {
     options(['operator','viewer','admin','auditor','approver'],'viewer') + '</select></label><button class="btn primary">Create invitation</button></form>' +
     '<div class="team-members">' + memberRows + '</div>' + (pending ? '<h3>Pending invitations</h3><div class="team-members">' + pending + '</div>' : ''));
 }
-function render() {
+function render(loadState = 'ready', errorMessage = '') {
   const workspace = state.workspace;
   if (!workspace) {
     main.innerHTML = '<section class="panel team-login"><h1>No workspace access</h1><p>Ask a workspace owner for an invitation.</p></section>';
@@ -61,24 +46,37 @@ function render() {
   const role = workspace.role;
   const selector = '<label class="team-control"><span>Workspace</span><select id="workspace-select">' + state.workspaces.map(w =>
     '<option value="' + esc(w.id) + '"' + (w.id === workspace.id ? ' selected' : '') + '>' + esc(w.name) + '</option>').join('') + '</select></label>';
-  main.innerHTML = '<div class="team-page-head"><div><h1>' + esc(workspace.name) + '</h1><p>Team workspace · ' +
-    esc(role) + '</p></div>' + selector + '</div><p role="status" class="team-feedback" id="team-status"></p>' +
-    (canManage(role) ? '<div class="team-actions">' + button('connect','Connect DigitalOcean') + '</div>' : '') +
-    (state.connections.length ? state.connections.map(c => connectionCard(c,role)).join('') :
-      wrap('Cloud inventory','', '<p>No connections are available to this role yet.</p>')) +
-    (role === 'owner' ? memberPanels() : '') +
-    (canAudit(role) ? wrap('Audit events','Most recent workspace activity.',
-      state.events.length ? table(['Time','Actor','Action','Target','Outcome'], state.events.map(e =>
-        [date(e.occurred_at),e.email || e.actor_id,e.action,e.object_id,e.outcome])) : '<p>No events recorded.</p>') : '');
+  let content;
+  if (loadState === 'loading') content = '<p role="status">Loading workspace overview…</p>';
+  else if (loadState === 'error') {
+    content = '<section role="alert" class="panel team-empty"><h2>Workspace overview unavailable</h2><p>' +
+      esc(errorMessage) + ' Use Reload overview to try again.</p></section>';
+  } else {
+    content = inventoryOverview(state.connections,role) + (role === 'owner' ? memberPanels() : '') +
+      (canAudit(role) ? wrap('Audit events','Most recent workspace activity.',
+        state.events.length ? table(['Time','Actor','Action','Target','Outcome'], state.events.map(e =>
+          [date(e.occurred_at),e.email || e.actor_id,e.action,e.object_id,e.outcome])) : '<p>No events recorded.</p>') : '');
+  }
+  const focus = document.activeElement?.id;
+  main.innerHTML = '<div class="team-page-head"><div><p>Team workspace · ' + esc(role) + '</p><h1>' +
+    esc(workspace.name) + ' overview</h1></div><div class="team-controls">' + selector +
+    '<button type="button" class="btn" id="reload-overview" data-act="reload">Reload overview</button></div></div>' +
+    '<p role="status" class="team-feedback" id="team-status"></p>' + content;
+  if (['workspace-select','reload-overview'].includes(focus)) document.getElementById(focus).focus();
 }
-function status(message) {
+function status(message, isError = false) {
   const note = document.querySelector('#team-status');
-  if (note) note.textContent = message;
+  if (note) {
+    note.classList.toggle('team-error',isError);
+    note.textContent = message;
+  }
 }
 async function loadWorkspace() {
   const workspace = state.workspace;
   const serial = ++state.requestId;
-  if (!workspace) { render(); return; }
+  Object.assign(state,{ connections:[],members:[],invitations:[],events:[] });
+  render('loading');
+  if (!workspace) return;
   const role = workspace.role;
   const run = path => api('/team/api/workspaces/' + workspace.id + path);
   try {
@@ -91,12 +89,11 @@ async function loadWorkspace() {
     if (serial !== state.requestId) return;
     Object.assign(state,cloud,people,pending,log);
     render();
+    return true;
   } catch (error) {
     if (serial !== state.requestId) return;
     if (error.status === 401) return signedOut();
-    Object.assign(state,{ connections:[],members:[],invitations:[],events:[] });
-    render();
-    status(error.message);
+    render('error',error.message);
   }
 }
 function show(title, body) {
@@ -118,6 +115,7 @@ async function runAction(target) {
   const { act, id } = target.dataset;
   if (act === 'close') return dialog.close();
   if (!state.workspace) return;
+  if (act === 'reload') return loadWorkspace();
   if (act === 'connect' || act === 'rotate') return connectionForm(id);
   target.disabled = true;
   try {
@@ -151,8 +149,8 @@ async function runAction(target) {
     if (dialog.open) dialog.close();
     if (error.status === 401) signedOut();
     else {
-      if (act === 'refresh') await loadWorkspace();
-      status(error.message);
+      if (act === 'refresh' && !await loadWorkspace()) return;
+      status(error.message,true);
     }
   } finally { target.disabled = false; }
 }
@@ -163,8 +161,6 @@ document.addEventListener('click',event => {
 document.addEventListener('change',event => {
   if (event.target.id !== 'workspace-select') return;
   state.workspace = state.workspaces.find(w => w.id === event.target.value);
-  Object.assign(state,{ connections:[],members:[],invitations:[],events:[] });
-  render();
   void loadWorkspace();
 });
 document.addEventListener('submit',async event => {
@@ -184,8 +180,7 @@ document.addEventListener('submit',async event => {
     const values = Object.fromEntries(new FormData(form));
     if (form.id === 'invite-form') {
       await api(workspacePath('/invitations'),'PUT',values);
-      await loadWorkspace();
-      status('Invitation saved. Ask the invited user to sign in with that address.');
+      if (await loadWorkspace()) status('Invitation saved. Ask the invited user to sign in with that address.');
       return;
     }
     const id = form.dataset.id;
@@ -201,7 +196,7 @@ document.addEventListener('submit',async event => {
       if (dialog.open) dialog.close();
       signedOut();
     } else if (form.id === 'connection-form') form.querySelector('#form-status').textContent = error.message;
-    else status(error.message);
+    else status(error.message,true);
   } finally { button.disabled = false; }
 });
 function signedOut() {

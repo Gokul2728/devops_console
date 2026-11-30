@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { createTeamHandler } from '../team/http.mjs';
+import { inventoryOverview } from '../public/team-inventory.js';
 import { createStore, migrate, rekey } from '../team/store.mjs';
 import { createVault } from '../team/vault.mjs';
 import { InventoryError } from '../server/digitalocean.mjs';
@@ -50,6 +51,31 @@ test('versioned vault rejects ciphertext moved to another tenant or connection',
   assert.throws(() => initialVault.open({ ...row,workspace_id:randomUUID() }));
   assert.throws(() => initialVault.open({ ...row,id:randomUUID() }));
   assert.throws(() => initialVault.open({ ...row,key_version:'unavailable' }));
+});
+
+test('overview keeps overlapping snapshots separate and labels partial or failed reads', () => {
+  const sample = { id:'first',label:'<Dev>',environment:'development',count:1002,
+    checkedAt:'2026-03-01T10:00:00Z',accessError:'Provider check unavailable',
+    resources:[{id:7,name:'sample',region:'blr1',state:'Running',size:'small'}] };
+  const html = inventoryOverview([sample,{ ...sample,id:'second',label:'Other' }],'viewer');
+  assert.equal(html.split('<h3>development</h3>').length - 1,1);
+  assert.equal(html.split('1 of 1002 rows shown · Partial inventory').length - 1,2);
+  assert.match(html,/&lt;Dev&gt;/);
+  assert.match(html,/Last successful check <time datetime="2026-03-01T10:00:00Z"/);
+  assert.match(html,/Provider check failed: Provider check unavailable/);
+  assert.doesNotMatch(html,/2004|data-act="(?:refresh|access|rotate|remove)"/);
+});
+
+test('overview distinguishes scope from a successfully checked empty provider', () => {
+  assert.match(inventoryOverview([],'owner'),/No DigitalOcean connections configured/);
+  assert.match(inventoryOverview([],'viewer'),/No connections shared with you/);
+  assert.match(inventoryOverview([],'auditor'),/role does not include inventory access/);
+  const html = inventoryOverview([{ id:'empty',label:'Empty',environment:'production',count:0,
+    resources:[],checkedAt:'2026-03-01T10:00:00Z' }],'operator');
+  assert.match(html,/provider returned no Droplets/);
+  assert.match(html,/data-act="refresh"/);
+  assert.doesNotMatch(html,/data-act="access"|No connections shared/);
+  assert.match(html,/Not connected/);
 });
 
 test('team HTTP flows enforce membership and resource access against PostgreSQL', { skip:!databaseUrl }, async t => {

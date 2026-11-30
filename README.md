@@ -22,7 +22,9 @@ Run `node scripts/build.mjs && node --test` on Node.js 24. The build embeds the 
 
 Use the standalone Node server with PostgreSQL, an HTTPS reverse proxy, and a trusted OIDC provider. This runtime serves the team console at `/` and the demo at `/demo`. DigitalOcean Droplet inventory is the first shared provider. The hosted v0.3 Worker and its D1 database have separate configuration and credential storage.
 
-See the [delivery roadmap](ROADMAP.md) for the next live Team overview, read-only database and deployment integrations, monitoring, controlled operations, and the phased frontend design review.
+The Team overview groups authorized Droplet snapshots by environment and connection. **Reload overview** rereads the workspace without contacting DigitalOcean; **Refresh from provider** updates one connection and requires a role with refresh access. Each snapshot shows its provider count, visible rows, and last successful check. Counts from different connections are not added together. Databases, deployments, and monitoring are labeled **Not connected**; their demo equivalents are only examples.
+
+See the [delivery roadmap](ROADMAP.md) for the staging acceptance checks and upcoming read-only database and deployment integrations.
 
 ### Deploy
 
