@@ -18,7 +18,8 @@
         "ecr:PutImage",
         "ecr:BatchGetImage",
         "ecr:DescribeImages",
-        "ecr:DescribeImageScanFindings"
+        "ecr:DescribeImageScanFindings",
+        "ecr:StartImageScan"
       ],
       "Resource": "arn:aws:ecr:REGION:ACCOUNT_ID:repository/ops-dashboard"
     },

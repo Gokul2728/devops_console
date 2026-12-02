@@ -10,16 +10,17 @@ on:
         type: string
         default: '45fe410d4e4aa6d6987d8d7ee0a241e84a9333ff'
       mode:
-        description: Publish safely before a schema migration, deploy a published digest, or build and deploy
+        description: Publish, verify a published digest, deploy a verified digest, or build and deploy
         required: true
         type: choice
         default: publish-only
         options:
           - publish-only
+          - verify-existing
           - deploy-existing
           - publish-and-deploy
       image_digest:
-        description: Existing ECR sha256 digest (required only for deploy-existing)
+        description: Existing ECR sha256 digest (required for verify-existing or deploy-existing)
         required: false
         type: string
 
@@ -55,7 +56,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$REQUESTED_SHA"
           case "$DEPLOY_MODE" in
             publish-only|publish-and-deploy) [[ -z "$REQUESTED_DIGEST" ]] ;;
-            deploy-existing) [[ "$REQUESTED_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] ;;
+            verify-existing|deploy-existing) [[ "$REQUESTED_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] ;;
             *) echo "::error::Invalid deployment mode"; exit 1 ;;
           esac
           echo "sha=$REQUESTED_SHA" >> "$GITHUB_OUTPUT"
@@ -86,7 +87,7 @@ jobs:
           ref: ${{ needs.validate.outputs.release_sha }}
           persist-credentials: false
       - name: Build reviewed image before AWS login
-        if: inputs.mode != 'deploy-existing'
+        if: inputs.mode == 'publish-only' || inputs.mode == 'publish-and-deploy'
         shell: bash
         run: |
           set -euo pipefail
@@ -99,14 +100,14 @@ jobs:
             --label "org.opencontainers.image.revision=$RELEASE_SHA" \
             --tag ops-dashboard:release .
       - name: Authenticate to AWS with short-lived OIDC credentials
-        uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5.1.1
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2 (Node.js 24)
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
           role-session-name: opsdeck-${{ github.run_id }}
           role-duration-seconds: 3600
       - name: Push immutable release and resolve image digest
-        if: inputs.mode != 'deploy-existing'
+        if: inputs.mode == 'publish-only' || inputs.mode == 'publish-and-deploy'
         id: publish
         shell: bash
         run: |
@@ -125,7 +126,7 @@ jobs:
           printf '### Published release\n- Revision: `%s`\n- Image: `%s`\n- Digest: `%s`\n' "$RELEASE_SHA" "$tag" "$digest" >> "$GITHUB_STEP_SUMMARY"
           docker logout "$registry"
       - name: Verify existing digest belongs to the requested release
-        if: inputs.mode == 'deploy-existing'
+        if: inputs.mode == 'verify-existing' || inputs.mode == 'deploy-existing'
         id: existing
         shell: bash
         env:
@@ -146,7 +147,7 @@ jobs:
           EXISTING_DIGEST: ${{ steps.existing.outputs.digest }}
         run: |
           set -euo pipefail
-          if [[ "$DEPLOY_MODE" == deploy-existing ]]; then
+          if [[ "$DEPLOY_MODE" == verify-existing || "$DEPLOY_MODE" == deploy-existing ]]; then
             digest="$EXISTING_DIGEST"
           else
             digest="$PUBLISHED_DIGEST"
@@ -159,16 +160,73 @@ jobs:
           IMAGE_DIGEST: ${{ steps.selected.outputs.digest }}
         run: |
           set -euo pipefail
-          aws ecr wait image-scan-complete --repository-name ops-dashboard --image-id "imageDigest=$IMAGE_DIGEST"
-          critical="$(aws ecr describe-image-scan-findings --repository-name ops-dashboard --image-id "imageDigest=$IMAGE_DIGEST" --query 'imageScanFindings.findingSeverityCounts.CRITICAL' --output text)"
-          if [[ "$critical" != None && "$critical" != 0 ]]; then
-            echo "::error::Critical ECR vulnerabilities found or scan count unavailable; deployment blocked."
-            exit 1
-          fi
-          echo "ECR basic scan completed with no critical findings." >> "$GITHUB_STEP_SUMMARY"
-      - name: Finish publish-only without invoking SSM
-        if: inputs.mode == 'publish-only'
-        run: echo 'Image published and scan checked. EC2 and the database were not changed.' >> "$GITHUB_STEP_SUMMARY"
+          python3 - <<'PY'
+          import json, os, re, subprocess, sys, time
+          
+          digest = os.environ["IMAGE_DIGEST"]
+          if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+              sys.exit("Invalid immutable image digest.")
+          
+          def fail(message):
+              print("::error::" + message)
+              sys.exit(1)
+          
+          def ecr(operation, *extra):
+              return subprocess.run(
+                  ["aws", "ecr", operation, "--repository-name", "ops-dashboard",
+                   "--image-id", "imageDigest=" + digest, "--output", "json",
+                   "--no-cli-pager", *extra],
+                  capture_output=True, text=True,
+              )
+          
+          started = False
+          missing = 0
+          for attempt in range(90):
+              result = ecr("describe-image-scan-findings", "--no-paginate", "--query",
+                           "{status:imageScanStatus.status,completed:imageScanFindings.imageScanCompletedAt,counts:imageScanFindings.findingSeverityCounts}")
+              if result.returncode != 0:
+                  if "ScanNotFoundException" not in result.stderr:
+                      fail("Unable to read ECR scan: " + result.stderr.strip())
+                  missing += 1
+                  # Allow scan-on-push a short propagation window before requesting a scan.
+                  if missing >= 3 and not started:
+                      started = True
+                      print("No ECR Basic scan exists yet; requesting one for this digest.")
+                      start = ecr("start-image-scan")
+                      if start.returncode != 0:
+                          if "LimitExceededException" not in start.stderr:
+                              fail("Unable to start ECR scan; verify repository scanning and ecr:StartImageScan permission. " + start.stderr.strip())
+                          print("Scan start reached a service limit; checking whether a scan is already running.")
+                  else:
+                      print("Waiting for ECR scan record.")
+              else:
+                  missing = 0
+                  report = json.loads(result.stdout)
+                  status = report.get("status")
+                  if status == "COMPLETE":
+                      if not report.get("completed"):
+                          fail("Completed scan lacks a completion timestamp.")
+                      counts = report.get("counts")
+                      if counts is None:
+                          counts = {}
+                      if not isinstance(counts, dict) or any(type(v) is not int or v < 0 for v in counts.values()):
+                          fail("ECR returned invalid vulnerability counts.")
+                      critical = counts.get("CRITICAL", 0)
+                      if critical:
+                          fail(f"ECR found {critical} critical vulnerabilities; deployment blocked.")
+                      with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+                          summary.write("ECR Basic scan completed with zero critical findings. Other severities: " + json.dumps(counts, sort_keys=True) + "\n")
+                      print("ECR Basic scan passed.")
+                      sys.exit(0)
+                  if status not in ("IN_PROGRESS", "PENDING"):
+                      fail("ECR Basic scan is not usable: " + str(status))
+                  print("ECR scan status: " + status)
+              time.sleep(5)
+          fail("Timed out waiting for a completed ECR Basic scan; deployment blocked.")
+          PY
+      - name: Finish image-only operation without invoking SSM
+        if: inputs.mode == 'publish-only' || inputs.mode == 'verify-existing'
+        run: echo 'Image verified and scan checked. EC2 and the database were not changed.' >> "$GITHUB_STEP_SUMMARY"
       - name: Deploy only via the restricted SSM document
         if: inputs.mode == 'deploy-existing' || inputs.mode == 'publish-and-deploy'
         shell: bash
