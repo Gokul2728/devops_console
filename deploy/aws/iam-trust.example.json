@@ -10,7 +10,8 @@
       "Condition": {
         "StringEquals": {
           "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
-          "token.actions.githubusercontent.com:sub": "repo:trapnexadmin/devops_console:environment:aws-production"
+          "token.actions.githubusercontent.com:sub": "repo:trapnexadmin@297671548/devops_console@1475395617:environment:aws-production",
+          "token.actions.githubusercontent.com:ref": "refs/heads/main"
         }
       }
     }

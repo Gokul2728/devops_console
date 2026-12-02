@@ -76,8 +76,11 @@ the example limits it to the deployment region, and the workflow queries only st
 
 Create a new IAM role, e.g. hostnmeet-github-opsdeck-deploy, using Custom trust
 policy [iam-trust.example.json](iam-trust.example.json), with ACCOUNT_ID replaced.
-Attach only the new policy. The subject must match exactly your repository and
-aws-production environment. Do not use a wildcard repository or subject.
+Attach only the new policy. This repository was created on 2026-11-28, after the
+July 15, 2026 immutable OIDC subject rollout. The trust template uses the verified
+public GitHub owner and repository IDs, the exact aws-production environment,
+and the main branch ref. Preserve these conditions; do not use a wildcard subject.
+See [GitHub immutable OIDC subjects](https://docs.github.com/en/actions/reference/security/oidc#immutable-subject-claims).
 Set AWS_DEPLOY_ROLE_ARN in the GitHub environment to this role's ARN.
 
 ## 4. Install reviewed host script (on EC2)
