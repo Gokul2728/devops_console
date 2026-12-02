@@ -1,8 +1,8 @@
 # OpsDeck
 
-OpsDeck v0.3 has a private **Connected** workspace for read-only cloud discovery. The **Demo** workspace retains the sample dashboards, editors, alerts, approvals, and rehearsals.
+OpsDeck brings connected infrastructure, databases, deployment history and workspace access into one signed-in DevOps console. On the self-hosted app, `/` opens the live workspace and `/demo` opens the sample preview.
 
-## Hosted pilot
+## Hosted v0.3 pilot
 
 Use **Connected → Connect DigitalOcean** with a custom token limited to Droplet read and its required read scopes. The portal checks the token by retrieving inventory before saving it. The AWS connection accepts temporary role credentials for one commercial region and performs only EC2 DescribeInstances. Use a role limited to EC2 discovery.
 
@@ -20,9 +20,18 @@ Run `node scripts/build.mjs && node --test` on Node.js 24. The build embeds the 
 
 ## v0.4 self-hosted team pilot
 
-Use the standalone Node server with PostgreSQL, an HTTPS reverse proxy, and a trusted OIDC provider. This runtime serves the team console at `/` and the demo at `/demo`. DigitalOcean Droplet inventory is the first shared provider. The hosted v0.3 Worker and its D1 database have separate configuration and credential storage.
+Use the standalone Node server with PostgreSQL, an HTTPS reverse proxy, and a trusted OIDC provider. The signed-in console uses the dashboard's sidebar, top bar and overview layout throughout. Choose a workspace in the top bar to scope every page. The hosted v0.3 Worker and its D1 database have their own configuration and credentials.
 
-The Team overview groups authorized Droplet snapshots by environment and connection. **Reload overview** rereads the workspace without contacting DigitalOcean; **Refresh from provider** updates one connection and requires a role with refresh access. Each snapshot shows its provider count, visible rows, and last successful check. Counts from different connections are not added together. **Data sources** supports registered read-only PostgreSQL/MongoDB explorers and selected GitHub App repository history. Monitoring remains unconnected; Demo uses examples only.
+| Page | Data and actions |
+| --- | --- |
+| Overview | Authorized connection and readable-source counts, with DigitalOcean snapshot counts and freshness per connection |
+| Infrastructure | Droplet snapshots and scoped refresh, connection setup and member access |
+| Databases | Enrolled PostgreSQL/MongoDB explorers, with separate metadata and query grants |
+| Deployments | Selected GitHub App repository runs and job attempts |
+| Audit log and Settings | Scoped audit activity, connections, invitations and member roles |
+| Monitoring, Alerts, Storage and Operations | Integration and capability status until each release enables its workflows |
+
+**Reload overview** rereads scoped summaries from OpsDeck. Use **Infrastructure → Refresh from provider** to check DigitalOcean. Each connection keeps its own count and last successful check, since credentials can cover overlapping resources. The **Sample preview** link opens the fixture dashboards. **Open live workspace** returns to the signed-in console.
 
 See the [source enrollment and upgrade guide](deploy/sources.md) before deploying B-C. The [delivery roadmap](ROADMAP.md) tracks acceptance and later releases.
 

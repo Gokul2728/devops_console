@@ -25,6 +25,7 @@ const assets = {
   '/styles.css': ['styles.css','text/css; charset=utf-8'],
   '/team.css': ['team.css','text/css; charset=utf-8'],
   '/team.js': ['team.js','text/javascript; charset=utf-8'],
+  '/team-console.js': ['team-console.js','text/javascript; charset=utf-8'],
   '/team-inventory.js': ['team-inventory.js','text/javascript; charset=utf-8'],
   '/team-sources.js': ['team-sources.js','text/javascript; charset=utf-8'],
   '/app.js': ['app.js','text/javascript; charset=utf-8'],
@@ -32,6 +33,7 @@ const assets = {
   '/demo.js': ['demo.js','text/javascript; charset=utf-8'],
   '/icons.js': ['icons.js','text/javascript; charset=utf-8'],
   '/rehearsal.js': ['rehearsal.js','text/javascript; charset=utf-8'],
+  '/manifest.webmanifest': ['manifest.webmanifest','application/manifest+json'],
   '/icon.svg': ['icon.svg','image/svg+xml'],
   '/icon-192.png': ['icon-192.png','image/png'],
   '/icon-512.png': ['icon-512.png','image/png']

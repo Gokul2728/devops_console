@@ -1,6 +1,7 @@
 export const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
 export const date = value => value ? new Date(value).toLocaleString() : '—';
 export const canManage = role => ['owner','admin'].includes(role);
+export const canBrowse = role => canManage(role) || ['viewer','operator'].includes(role);
 export const button = (action,title,id = '') => '<button type="button" class="btn" data-act="' + action + '" data-id="' + esc(id) + '">' + esc(title) + '</button>';
 export function table(headers, rows) {
   return '<div class="team-table"><table><thead><tr>' + headers.map(h => '<th scope="col">' + esc(h) + '</th>').join('') +
@@ -25,7 +26,7 @@ function connectionCard(item, role) {
 }
 
 export function inventoryOverview(connections, role) {
-  const allowed = canManage(role) || role === 'viewer' || role === 'operator';
+  const allowed = canBrowse(role);
   const groups = new Map();
   if (allowed) for (const item of connections) {
     if (!groups.has(item.environment)) groups.set(item.environment,[]);
@@ -39,7 +40,5 @@ export function inventoryOverview(connections, role) {
       'No connections shared with you. Ask a workspace admin to grant member access on a connection.';
   return '<section aria-label="Cloud inventory" class="team-inventory"><div class="team-inventory-head"><h2>Cloud inventory</h2>' +
     (canManage(role) ? button('connect','Connect DigitalOcean') : '') + '</div>' +
-    (body || '<p class="panel team-empty">' + empty + '</p>') + '</section>' +
-    '<section aria-label="Other integrations" class="team-integrations"><h2>Other integrations</h2>' +
-    '<p>Monitoring <span>Not connected</span></p></section>';
+    (body || '<p class="panel team-empty">' + empty + '</p>') + '</section>';
 }

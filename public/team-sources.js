@@ -37,14 +37,16 @@ function treeNode(label,value) {
 }
 
 // Each mounted instance belongs to exactly one authorized workspace. Nothing persists in storage.
-export function mountSources(root,{workspace,members,api,onUnauthorized,preference}) {
+export function mountSources(root,{workspace,view,catalog:initialCatalog,selectedId,api,onUnauthorized}) {
   const manager = canManage(workspace.role);
-  const base = '/team/api/workspaces/'+workspace.id+'/sources';
+  const workspacePath = '/team/api/workspaces/'+workspace.id;
+  const isGit = view === 'deployments';
+  const matchesView = item => github(item) === isGit;
   const life = new AbortController();
   let task,unlock,sequence = 0,timer,backoff = 1;
-  let catalog,tab = preference.tab ?? 'databases',source,objects = [],lastRead;
+  let catalog = initialCatalog,source,objects = [],lastRead,filters;
   const find = selector => root.querySelector(selector);
-  const read = (suffix,method='GET',body,signal=life.signal) => api(base+suffix,method,body,signal);
+  const read = (suffix,method='GET',body,signal=life.signal) => api(workspacePath+'/sources'+suffix,method,body,signal);
   const bySource = suffix => '/'+source.id+suffix;
 
   function stop() {
@@ -71,24 +73,21 @@ export function mountSources(root,{workspace,members,api,onUnauthorized,preferen
     message('');
   }
   function render() {
-    const isGit = tab === 'deployments';
-    const list = catalog.sources.filter(s => github(s) === isGit);
-    source = list.find(s => s.id === preference.id);
+    const list = catalog.sources.filter(matchesView);
+    source = list.find(s => s.id === selectedId);
     const panel = source ? '<div class="source-toolbar"><strong>'+esc(source.label)+'</strong><span>'+names[source.provider]+' · '+
-      esc(source.environment)+'</span><span>Last check '+esc(date(source.checkedAt))+'</span><a href="#/sources/'+esc(workspace.id)+'/'+esc(source.id)+'">Link to source</a></div>' +
+      esc(source.environment)+'</span><span>Last successful check <time data-source-check datetime="'+esc(source.checkedAt)+'">'+esc(date(source.checkedAt))+
+      '</time></span><a class="text-link" href="#/sources/'+esc(workspace.id)+'/'+esc(source.id)+'">Link to source</a></div>' +
       (!source.available ? '<p class="team-warning">Registration removed or changed. An admin must re-enroll this source.</p>' : '') +
       (source.accessError ? '<p class="team-warning">'+esc(source.accessError)+'</p>' : '') +
       '<div class="team-actions">'+(source.canRead && source.available ? command('open',isGit?'Open workflow history':'Browse database') : '') +
       (manager ? command('access','Source access') + (source.available ? command('rotate',isGit?'Revalidate installation':'Replace password') : '') +
         command('remove','Disconnect source') : '')+'</div>'+
       (!source.canRead && manager ? '<p>Management access does not include reading data. Assign read access under Source access.</p>' : '') : '';
-    root.innerHTML = '<header class="team-inventory-head"><h2>Data sources</h2><nav aria-label="Source views">'+
-      ['databases','deployments'].map(t => '<button type="button" class="btn" aria-pressed="'+(tab===t)+'" data-source-tab="'+t+'">'+
-        (t==='databases'?'Databases':'Deployments')+'</button>').join(' ')+'</nav></header>'+
-      '<h3>'+(isGit?'GitHub Actions history':'Read-only databases')+'</h3>'+
+    root.innerHTML = '<h2>'+(isGit?'GitHub Actions history':'Read-only databases')+'</h2>'+
       '<div class="team-controls">'+(list.length ? '<label class="team-control">Connection<select data-picker>'+
         option('','Choose a connection',!source)+list.map(s=>option(s.id,s.label+' · '+s.environment+' · '+names[s.provider],s.id===source?.id)).join('')+
-        '</select></label>' : '<p>'+(manager?'Not connected.':'No sources shared with you.')+'</p>')+
+        '</select></label>' : '<p>'+(manager?(catalog.targets.some(matchesView)?'No sources enrolled.':'Not connected.'):'No sources shared with you.')+'</p>')+
       (manager ? command('enroll','Enroll source') : '')+'</div>'+panel+
       '<p data-source-status class="team-feedback" role="status"></p><div data-editor></div><div data-results></div>';
   }
@@ -100,9 +99,8 @@ export function mountSources(root,{workspace,members,api,onUnauthorized,preferen
       const next = await read('');
       if (serial !== sequence) return;
       catalog = next;
-      const selected = catalog.sources.find(s=>s.id===preference.id);
-      if (selected) tab = preference.tab = github(selected) ? 'deployments' : 'databases';
-      if (!selected?.canRead || !selected.available) delete preference.filters;
+      const selected = catalog.sources.find(s=>s.id===selectedId);
+      if (!selected?.canRead || !selected.available) filters = undefined;
       render();
     } catch (error) {
       if (serial !== sequence) return;
@@ -126,6 +124,12 @@ export function mountSources(root,{workspace,members,api,onUnauthorized,preferen
       const result = await run(signal);
       if (serial !== sequence) return;
       backoff = 1;
+      const checked = find('[data-source-check]');
+      if (checked && result.correlationId && result.checkedAt) {
+        checked.dateTime = result.checkedAt;
+        checked.textContent = date(result.checkedAt);
+        source.checkedAt = result.checkedAt;
+      }
       message(label+' completed in '+Math.round(performance.now()-start)+' ms.');
       await done(result);
     } catch (error) {
@@ -153,9 +157,9 @@ export function mountSources(root,{workspace,members,api,onUnauthorized,preferen
   const autoControl = '<label><input type="checkbox" data-auto> Refresh this view every 30 s when visible</label>';
   function enrollForm(rotate) {
     clearDetail();
-    const targets = catalog.targets.filter(t=> github(t)===(tab==='deployments') && !catalog.sources.some(s=>s.targetId===t.id));
+    const targets = catalog.targets.filter(t=> matchesView(t) && !catalog.sources.some(s=>s.targetId===t.id));
     if (!rotate && !targets.length) { message('No unused targets registered here. The deployer must register a target for this workspace.'); return; }
-    const db = tab !== 'deployments';
+    const db = !isGit;
     find('[data-editor]').innerHTML = '<form class="team-form" data-enroll="'+(rotate?'rotate':'create')+'"><h4>'+
       (rotate?'Revalidate source':'Enroll a registered target')+'</h4>'+
       (!rotate ? '<label class="team-control">Registered target<select name="targetId">'+targets.map(t=>option(t.id,t.label+' · '+t.environment+' · '+names[t.provider])).join('')+'</select></label>' : '')+
@@ -166,7 +170,9 @@ export function mountSources(root,{workspace,members,api,onUnauthorized,preferen
   }
   function checkAccess() {
     clearDetail();
-    return work('Read access grants',s=>read(bySource('/access'),'GET',undefined,s),({grants})=>{
+    return work('Read access grants',s=>Promise.all([
+      read(bySource('/access'),'GET',undefined,s),api(workspacePath+'/members','GET',undefined,s)
+    ]),([{grants},{members}])=>{
       find('[data-editor]').innerHTML='<h4>Source access</h4><p>Read permits metadata or workflow history. Query also permits database rows.</p>'+
         members.filter(m=>['owner','admin','operator','viewer'].includes(m.role)).map(m=>{
           const current = grants.find(g=>g.userId===m.id)?.level ?? 'none';
@@ -245,12 +251,12 @@ export function mountSources(root,{workspace,members,api,onUnauthorized,preferen
   function historyForm() {
     find('[data-editor]').innerHTML='<form class="team-controls" data-history>'+
       [['repository','Repository'],['workflow','Workflow ID'],['ref','Branch or tag'],['status','Status / conclusion'],['from','From date'],['to','To date']].map(([key,title])=>
-        '<label class="team-control">'+title+'<input name="'+key+'" value="'+esc(preference.filters?.[key])+'" type="'+(['from','to'].includes(key)?'date':'text')+'" maxlength="150"></label>').join('')+
+        '<label class="team-control">'+title+'<input name="'+key+'" value="'+esc(filters?.[key])+'" type="'+(['from','to'].includes(key)?'date':'text')+'" maxlength="150"></label>').join('')+
       '<button type="submit" class="btn">Refresh history</button>'+command('cancel','Cancel read')+autoControl+'</form>';
   }
   function history(page) {
     const input=Object.fromEntries([...new FormData(find('[data-history]'))].filter(([,v])=>v!==''));
-    preference.filters = input;
+    filters = input;
     return work('Read workflow history',s=>read(bySource('/history'),'POST',{...input,page},s),r=>{
       lastRead={mode:'history',result:r,page};
       find('[data-results]').innerHTML='<h4>Workflow runs</h4><p class="team-source">'+esc(source.label)+' · GitHub · '+esc(date(r.checkedAt))+'</p>'+
@@ -276,15 +282,13 @@ export function mountSources(root,{workspace,members,api,onUnauthorized,preferen
     });
   }
   root.addEventListener('change',e=>{
-    if (e.target.matches('[data-picker]')) { clearDetail(); delete preference.filters; preference.id=e.target.value; render(); }
+    if (e.target.matches('[data-picker]')) { clearDetail(); filters = undefined; selectedId=e.target.value; render(); find('[data-picker]')?.focus(); }
     else if (e.target.matches('[data-object]')) objectView();
     else if (e.target.matches('[data-auto]')) schedule();
   });
   root.addEventListener('input',e=>{ if (e.target.matches('[name=sql]')) highlight(); });
   root.addEventListener('scroll',e=>{ if (e.target.matches?.('[name=sql]')) highlight(); },true);
   root.addEventListener('click',async e=>{
-    const tabButton=e.target.closest('[data-source-tab]');
-    if (tabButton) { clearDetail(); tab=preference.tab=tabButton.dataset.sourceTab; delete preference.filters; preference.id=''; render(); return; }
     const key=e.target.closest('[data-source-action]')?.dataset.sourceAction;
     if (key==='reload') return load();
     if (key==='cancel') { stop(); clearResults(); find('[data-auto]').checked=false; message('Read canceled locally. Server work ends on disconnect or at its deadline.'); }
@@ -321,9 +325,9 @@ export function mountSources(root,{workspace,members,api,onUnauthorized,preferen
     const rotate=form.dataset.enroll==='rotate', test=e.submitter?.value==='test';
     if (form.elements.password) form.elements.password.value='';
     await work('Verify source',s=>read(test?'/test':rotate?bySource(''):'',rotate?'PUT':'POST',data,s),
-      test ? ()=>message('Connection verified. Re-enter the password if required, then verify and save.') : async r=>{ preference.id=r.id; await load(); });
+      test ? ()=>message('Connection verified. Re-enter the password if required, then verify and save.') : async r=>{ selectedId=r.id; await load(); });
   });
   document.addEventListener('visibilitychange',schedule,{signal:life.signal});
-  void load();
+  render();
   return () => { stop(); life.abort(); root.replaceChildren(); };
 }

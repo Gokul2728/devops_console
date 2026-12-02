@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Workspace access and read-only cloud inventory for OpsDeck teams.">
-  <title>OpsDeck · Team console</title>
+  <meta name="description" content="Connected infrastructure, databases and deployment history for OpsDeck workspaces.">
+  <title>OpsDeck · DevOps console</title>
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/team.css">
@@ -12,16 +12,32 @@
 </head>
 <body>
   <a class="skip" href="#team-main">Skip to workspace</a>
-  <header class="team-header">
-    <a class="team-brand" href="/"><img src="/icon.svg" alt="" width="34" height="34">OpsDeck</a>
-    <div class="inline-actions"><a class="team-demo-link" href="/demo">Explore demo data</a><span id="account"></span></div>
-  </header>
-  <main id="team-main" tabindex="-1"><p role="status">Checking sign-in…</p></main>
+  <div id="application" class="team-app">
+    <aside class="sidebar" id="team-sidebar" hidden>
+      <a class="team-brand brand-link" href="#/overview"><img src="/icon.svg" alt="" width="34" height="34">OpsDeck</a>
+      <div id="team-workspace" class="workspace"></div>
+      <nav id="team-navigation" aria-label="Primary navigation"></nav>
+    </aside>
+    <div class="app-body">
+      <header id="top">
+        <div class="topbar team-topbar">
+          <a class="team-brand team-header-brand" href="/"><img src="/icon.svg" alt="" width="34" height="34">OpsDeck</a>
+          <div id="team-crumb" class="crumb" hidden></div>
+          <div class="toolbar">
+            <div id="team-scope" class="team-controls" hidden></div>
+            <a class="team-demo-link" href="/demo">Sample preview</a>
+            <div id="account"></div>
+          </div>
+        </div>
+      </header>
+      <main id="team-main" tabindex="-1"><p role="status">Checking sign-in…</p></main>
+    </div>
+  </div>
   <dialog id="team-dialog" aria-labelledby="team-dialog-title"></dialog>
   <template id="signed-out">
     <section class="panel team-login">
       <h1>Sign in to OpsDeck</h1>
-      <p>Use the identity provider configured for your workspace.</p>
+      <p>Sign in with your workspace identity to view connected infrastructure, databases and deployments.</p>
       <p id="login-message" role="status"></p>
       <form id="login-form" method="post" action="/auth/login"><button class="btn primary">Sign in</button></form>
     </section>

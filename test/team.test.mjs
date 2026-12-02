@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { createTeamHandler } from '../team/http.mjs';
+import { canOpen, workspaceOverview, workspaceRoute } from '../public/team-console.js';
 import { inventoryOverview } from '../public/team-inventory.js';
 import { createStore, migrate, rekey } from '../team/store.mjs';
 import { createVault } from '../team/vault.mjs';
@@ -75,7 +76,38 @@ test('overview distinguishes scope from a successfully checked empty provider', 
   assert.match(html,/provider returned no Droplets/);
   assert.match(html,/data-act="refresh"/);
   assert.doesNotMatch(html,/data-act="access"|No connections shared/);
-  assert.match(html,/Not connected/);
+});
+
+test('live dashboard counts readable sources and keeps unavailable integrations explicit', () => {
+  const connections = [{ label:'Staging <account>',environment:'staging',count:32,resources:[{}],
+    checkedAt:'2026-03-01T10:00:00Z',accessError:'Provider check unavailable' }];
+  const html = workspaceOverview({role:'owner',connections,sources:[
+    {provider:'postgresql',available:true,canRead:true},
+    {provider:'mongodb',available:true,canRead:false},
+    {provider:'github',available:true,canRead:false}
+  ]});
+  assert.match(html,/Staging &lt;account&gt;/);
+  assert.match(html,/Provider check unavailable/);
+  assert.match(html,/#\/databases[^]*?<strong>1<\/strong><span class="metric-hint">Readable database sources/);
+  assert.match(html,/#\/deployments[^]*?<strong>—<\/strong><span class="metric-hint">Read grant required/);
+  assert.match(html,/#\/monitoring[^]*?Not connected/);
+  const missing = workspaceOverview({role:'viewer',connections:[],sources:undefined});
+  assert.match(missing,/No connections shared/);
+  assert.match(missing,/Source list unavailable/);
+  assert.doesNotMatch(missing,/Staging|Snapshot available/);
+});
+
+test('live console resolves its own pages and legacy source links without granting page access', () => {
+  assert.deepEqual(workspaceRoute(''),{page:'overview'});
+  assert.deepEqual(workspaceRoute('#/deployments'),{page:'deployments'});
+  assert.deepEqual(workspaceRoute('#/sources/workspace-id/source-id'),{workspaceId:'workspace-id',sourceId:'source-id'});
+  for (const hash of ['#/constructor','#/sources/workspace-id','#/databases/foreign']) {
+    assert.deepEqual(workspaceRoute(hash),{page:'overview'});
+  }
+  assert.equal(canOpen('databases','viewer'),true);
+  assert.equal(canOpen('settings','viewer'),false);
+  assert.equal(canOpen('audit','auditor'),true);
+  assert.equal(canOpen('databases','auditor'),false);
 });
 
 test('team HTTP flows enforce membership and resource access against PostgreSQL', { skip:!databaseUrl }, async t => {
@@ -160,8 +192,16 @@ test('team HTTP flows enforce membership and resource access against PostgreSQL'
   const workspace = ownerInfo.workspaces[0];
   assert.equal(workspace.role,'owner');
   assert.equal(workspace.name,'OpsDeck Test');
-  assert.equal((await call('/',{cookie:owner})).status,200);
-  assert.equal((await call('/demo',{cookie:owner})).status,200);
+  const dashboard = await call('/',{cookie:owner});
+  assert.equal(dashboard.status,200);
+  assert.equal(dashboard.headers.get('cache-control'),'no-store');
+  const dashboardHtml = await dashboard.text();
+  assert.match(dashboardHtml,/id="team-sidebar"/);
+  assert.match(dashboardHtml,/src="\/team\.js"/);
+  assert.equal((await call('/team-console.js')).status,200);
+  const demo = await call('/demo',{cookie:owner});
+  assert.equal(demo.status,200);
+  assert.match(await demo.text(),/src="\.\/app\.js"/);
   const rootPath = '/team/api/workspaces/' + workspace.id;
 
   for (const [name,role] of [['viewer','viewer'],['operator','operator'],['unverified','admin']]) {
