@@ -1,0 +1,143 @@
+name: Deploy OpsDeck dashboard to AWS
+
+# Deliberately manual: never deploy unreviewed commits or build on the EC2 host.
+on:
+  workflow_dispatch:
+    inputs:
+      release_sha:
+        description: Full SHA at the reviewed release/opsdeck-v0.4-bc branch head
+        required: true
+        type: string
+        default: '45fe410d4e4aa6d6987d8d7ee0a241e84a9333ff'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: opsdeck-dashboard-aws-production
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      release_sha: ${{ steps.revision.outputs.sha }}
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          ref: release/opsdeck-v0.4-bc
+          persist-credentials: false
+      - name: Verify approved release revision
+        id: revision
+        env:
+          REQUESTED_SHA: ${{ inputs.release_sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$REQUESTED_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$REQUESTED_SHA"
+          echo "sha=$REQUESTED_SHA" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm ci
+      - run: npm test
+
+  deploy:
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    environment: aws-production
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      AWS_DEPLOY_ROLE_ARN: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+      AWS_INSTANCE_ID: ${{ vars.AWS_INSTANCE_ID }}
+      RELEASE_SHA: ${{ needs.validate.outputs.release_sha }}
+      AWS_PAGER: ''
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          ref: ${{ needs.validate.outputs.release_sha }}
+          persist-credentials: false
+      - name: Build reviewed image before AWS login
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+          : "${AWS_DEPLOY_ROLE_ARN:?Set environment variable AWS_DEPLOY_ROLE_ARN}"
+          : "${AWS_REGION:?Set environment variable AWS_REGION}"
+          [[ "$AWS_INSTANCE_ID" =~ ^i-[0-9a-f]+$ ]]
+          docker build --platform linux/amd64 \
+            --label "org.opencontainers.image.revision=$RELEASE_SHA" \
+            --tag ops-dashboard:release .
+      - name: Authenticate to AWS with short-lived OIDC credentials
+        uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708 # v5.1.1
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: opsdeck-${{ github.run_id }}
+          role-duration-seconds: 3600
+      - name: Push immutable release and resolve image digest
+        id: publish
+        shell: bash
+        run: |
+          set -euo pipefail
+          account="$(aws sts get-caller-identity --query Account --output text)"
+          [[ "$account" =~ ^[0-9]{12}$ ]]
+          registry="$account.dkr.ecr.$AWS_REGION.amazonaws.com"
+          tag="git-$RELEASE_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          ref="$registry/ops-dashboard:$tag"
+          aws ecr get-login-password --region "$AWS_REGION" | docker login --username AWS --password-stdin "$registry"
+          docker tag ops-dashboard:release "$ref"
+          docker push "$ref"
+          digest="$(aws ecr describe-images --repository-name ops-dashboard --image-ids "imageTag=$tag" --query 'imageDetails[0].imageDigest' --output text)"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          printf '### Published release\n- Revision: `%s`\n- Image: `%s`\n- Digest: `%s`\n' "$RELEASE_SHA" "$tag" "$digest" >> "$GITHUB_STEP_SUMMARY"
+          docker logout "$registry"
+      - name: Require completed ECR basic scan with no critical findings
+        shell: bash
+        env:
+          IMAGE_DIGEST: ${{ steps.publish.outputs.digest }}
+        run: |
+          set -euo pipefail
+          aws ecr wait image-scan-complete --repository-name ops-dashboard --image-id "imageDigest=$IMAGE_DIGEST"
+          critical="$(aws ecr describe-image-scan-findings --repository-name ops-dashboard --image-id "imageDigest=$IMAGE_DIGEST" --query 'imageScanFindings.findingSeverityCounts.CRITICAL' --output text)"
+          if [[ "$critical" != None && "$critical" != 0 ]]; then
+            echo "::error::Critical ECR vulnerabilities found or scan count unavailable; deployment blocked."
+            exit 1
+          fi
+          echo "ECR basic scan completed with no critical findings." >> "$GITHUB_STEP_SUMMARY"
+      - name: Deploy only via the restricted SSM document
+        shell: bash
+        env:
+          IMAGE_DIGEST: ${{ steps.publish.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          command_id="$(aws ssm send-command \
+            --document-name OpsDeck-DeployDashboard --document-version '1' \
+            --instance-ids "$AWS_INSTANCE_ID" \
+            --parameters "ImageDigest=$IMAGE_DIGEST" --timeout-seconds 120 \
+            --comment "OpsDeck dashboard $RELEASE_SHA" \
+            --query Command.CommandId --output text)"
+          echo "SSM command: $command_id"
+          echo "SSM command ID: `$command_id`" >> "$GITHUB_STEP_SUMMARY"
+          for ((i=0; i<110; i++)); do
+            status="$(aws ssm get-command-invocation --command-id "$command_id" \
+              --instance-id "$AWS_INSTANCE_ID" --query Status --output text 2>/dev/null || true)"
+            case "$status" in
+              Success) echo "Deployment health checks passed." >> "$GITHUB_STEP_SUMMARY"; exit 0 ;;
+              Failed|Cancelled|TimedOut|Cancelling) echo "::error::SSM returned $status; inspect command $command_id in AWS."; exit 1 ;;
+            esac
+            sleep 10
+          done
+          echo "::error::SSM status uncertain; inspect command $command_id before retrying."
+          exit 1
