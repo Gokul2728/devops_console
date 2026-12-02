@@ -1,0 +1,28 @@
+{
+  "schemaVersion": "2.2",
+  "description": "Deploy a previously published OpsDeck dashboard ECR digest via the root-owned deployment script",
+  "parameters": {
+    "ImageDigest": {
+      "type": "String",
+      "description": "Immutable ECR image digest, not a command or image URL",
+      "allowedPattern": "^sha256:[0-9a-f]{64}$",
+      "interpolationType": "ENV_VAR"
+    }
+  },
+  "mainSteps": [
+    {
+      "action": "aws:runShellScript",
+      "name": "deployDashboard",
+      "precondition": {
+        "StringEquals": ["platformType", "Linux"]
+      },
+      "inputs": {
+        "timeoutSeconds": "900",
+        "runCommand": [
+          "test -n \"${SSM_ImageDigest:-}\" || exit 2",
+          "exec /usr/local/sbin/opsdeck-deploy-dashboard \"$SSM_ImageDigest\""
+        ]
+      }
+    }
+  ]
+}
