@@ -1,10 +1,11 @@
 #application.team-app:not(.has-workspace) { grid-template-columns:minmax(0,1fr); }
 .team-app .workspace { overflow-wrap:anywhere; }
 .team-topbar .toolbar { flex-wrap:wrap; justify-content:flex-end; }
-.team-app.has-workspace .team-header-brand, .team-control.team-mobile-pages { display:none; }
+.team-app.has-workspace .team-header-brand { display:none; }
 #workspace-select { max-width:min(240px,60vw); }
-.team-demo-link { font-size:.875rem; color:var(--muted); text-decoration:underline; text-underline-offset:3px; }
-.team-brand { display:inline-flex; gap:9px; align-items:center; font-weight:750; font-size:1.15rem; }
+#team-scope .select { min-width:0; }
+.team-mobile-more { display:grid; justify-items:center; align-content:center; gap:3px; min-height:49px; padding:0 4px; border:0;
+  border-radius:7px; background:transparent; color:var(--muted); font-size:.72rem; }
 #team-main { width:min(100%,1600px); margin:auto; padding:30px 32px 56px; }
 .team-login { margin:5vh auto 0; width:min(100%,440px); padding:25px; }
 .team-login p { margin-block:10px; color:var(--muted); }
@@ -50,12 +51,18 @@
   .team-app .metrics { grid-template-columns:repeat(2,minmax(0,1fr)); }
 }
 @media (max-width:680px) {
-  #application.team-app { padding-bottom:0; }
+  #application.team-app:not(.has-workspace) { padding-bottom:0; }
   #team-main { padding:20px 12px 40px; }
   .team-app.has-workspace .team-header-brand { display:inline-flex; }
-  .team-topbar .toolbar { justify-content:space-between; }
-  .team-control.team-mobile-pages { display:grid; }
-  #workspace-select { max-width:43vw; }
+  .team-topbar { display:grid; grid-template-columns:minmax(0,1fr) auto; }
+  .team-topbar .toolbar { display:contents; }
+  #account { grid-area:1 / 2; }
+  #team-scope { grid-column:1 / -1; flex-wrap:nowrap; }
+  #team-scope .select { flex:1; }
+  #team-scope .select select { max-width:100%; width:100%; }
+  #team-scope .search-btn { order:0; }
+  #team-mobile-nav { display:flex; }
+  #team-mobile-nav > * { flex:1; }
 }
 #team-sources { padding:16px; overflow-wrap:anywhere; }
 #team-sources > .team-controls { margin-top:12px; }

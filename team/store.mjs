@@ -115,10 +115,12 @@ export function createStore(pool) {
       await pool.query("INSERT INTO opsdeck_sessions (token_hash,user_id,expires_at) VALUES ($1,$2,now() + interval '8 hours')", [hash,user]);
       await pool.query("DELETE FROM opsdeck_sessions WHERE expires_at <= now() OR last_seen_at < now() - interval '30 minutes'");
     },
-    session(hash) {
-      return read(`UPDATE opsdeck_sessions s SET last_seen_at = now() FROM opsdeck_users u
-        WHERE s.token_hash = $1 AND s.user_id = u.id AND s.expires_at > now()
-          AND s.last_seen_at >= now() - interval '30 minutes' RETURNING u.id, u.email`, [hash]);
+    session(hash, touch = true) {
+      const current = `s.token_hash = $1 AND s.user_id = u.id AND s.expires_at > now()
+        AND s.last_seen_at >= now() - interval '30 minutes'`;
+      return read(touch ? `UPDATE opsdeck_sessions s SET last_seen_at = now() FROM opsdeck_users u
+        WHERE ${current} RETURNING u.id, u.email` :
+        `SELECT u.id,u.email FROM opsdeck_sessions s,opsdeck_users u WHERE ${current}`,[hash]);
     },
     clearSession(hash) { return pool.query('DELETE FROM opsdeck_sessions WHERE token_hash = $1', [hash]); },
     async workspaces(user) {

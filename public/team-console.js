@@ -1,59 +1,88 @@
 import { icon } from './icons.js';
-import { canBrowse, canManage, date, esc, table } from './team-inventory.js';
+import { href, metricTile, nav, panelHeading, widgetNames } from './console-ui.js';
+import { canBrowse, canManage, date, esc, snapshotStatus, table } from './team-inventory.js';
 
 export const canAudit = role => ['owner','auditor'].includes(role);
-export const pages = {
-  overview:{ label:'Overview', icon:'grid', description:'Review the connections and sources available in this workspace.' },
-  infrastructure:{ label:'Infrastructure', icon:'server', description:'DigitalOcean Droplet inventory, grouped by environment and connection.', permits:canBrowse },
-  databases:{ label:'Databases', icon:'database', description:'Explore enrolled PostgreSQL and MongoDB sources with scoped read access.', permits:canBrowse },
-  deployments:{ label:'Deployments', icon:'rocket', description:'Inspect GitHub Actions runs and job attempts for enrolled repositories.', permits:canBrowse },
-  storage:{ label:'Storage', icon:'storage', description:'Volume and storage snapshot operations.', unavailable:'Storage is not connected to this workspace.' },
-  monitoring:{ label:'Monitoring', icon:'pulse', description:'Endpoint, host and workload health.', unavailable:'Monitoring is not connected to this workspace.' },
-  alerts:{ label:'Alerts', icon:'bell', description:'Alert delivery, incident evidence and response.', unavailable:'Alert collection is not connected to this workspace.' },
-  operations:{ label:'Operations', icon:'list', description:'Track approved infrastructure and deployment changes.', unavailable:'Controlled operations are not enabled for this workspace.' },
-  audit:{ label:'Audit log', icon:'shield', description:'Recent changes and read evidence you are permitted to review.', permits:canAudit },
-  settings:{ label:'Settings', icon:'gear', description:'Manage connections, members and workspace access.', permits:canManage }
+
+const descriptions = {
+  overview:{ description:'Inventory, sources and deployment activity for the selected workspace.' },
+  infrastructure:{ description:'DigitalOcean Droplet inventory by environment and connection.', permits:canBrowse },
+  databases:{ description:'Explore enrolled PostgreSQL and MongoDB sources with scoped read access.', permits:canBrowse },
+  deployments:{ description:'Inspect GitHub Actions runs and job attempts for enrolled repositories.', permits:canBrowse },
+  storage:{ description:'Volume and storage snapshot operations.', unavailable:'Storage is not connected to this workspace.' },
+  monitoring:{ description:'Endpoint, host and workload health.', unavailable:'Monitoring is not connected to this workspace.' },
+  alerts:{ description:'Alert delivery, incident evidence and response.', unavailable:'Alert collection is not connected to this workspace.' },
+  operations:{ description:'Track approved infrastructure and deployment changes.', unavailable:'Controlled operations are not enabled for this workspace.' },
+  audit:{ description:'Workspace-wide activity and read evidence.', permits:canAudit },
+  settings:{ description:'Manage connections, members and workspace access.', permits:canManage }
 };
+
+export const pages = Object.fromEntries(nav.map(([name,label,icon])=>[name,{label,icon,...descriptions[name]}]));
 export const canOpen = (page,role) => pages[page].permits?.(role) ?? true;
-export const pageLink = page => '#/' + page;
 
-export function workspaceRoute(hash) {
-  const [,page,workspaceId,sourceId,...rest] = hash.split('/');
-  if (!hash.startsWith('#/')) return {page:'overview'};
-  if (page === 'sources' && workspaceId && sourceId && !rest.length) return {workspaceId,sourceId};
-  return {page:Object.hasOwn(pages,page) && workspaceId === undefined ? page : 'overview'};
-}
-
-export function navLink(page,current) {
+export function navLink(page,current,mobileLabel) {
   const selected = page === current;
-  return '<a class="nav-link'+(selected?' selected':'')+'" href="'+pageLink(page)+'"'+
-    (selected?' aria-current="page"':'')+'>'+icon(pages[page].icon)+'<span>'+pages[page].label+'</span></a>';
+  const style = mobileLabel ? (selected ? 'active' : '') : 'nav-link'+(selected?' selected':'');
+  return '<a class="'+style+'" href="'+href(page)+'"'+(selected?' aria-current="page"':'')+'>'+
+    icon(pages[page].icon,mobileLabel?19:18)+'<span>'+(mobileLabel || pages[page].label)+'</span></a>';
 }
 
-const card = (page,value,hint) => '<a class="panel metric-card" href="'+pageLink(page)+'"><span class="metric-top">'+
-  pages[page].label+'<span class="tile-icon">'+icon(pages[page].icon,17)+'</span></span><strong>'+esc(value)+
-  '</strong><span class="metric-hint">'+esc(hint)+'</span></a>';
+function metric(page,label,value,hint,accent) {
+  return metricTile(label,value,esc(hint),pages[page].icon,accent,page);
+}
 
 function sourceCard(page,sources,role) {
-  if (!sources) return card(page,'—','Source list unavailable');
-  const matching = sources.filter(s => (s.provider === 'github') === (page === 'deployments'));
+  const deployments = page === 'deployments';
+  const card = (value,hint) => metric(page,deployments?'Deployments':'Databases',value,hint,deployments?'blue':'teal');
+  if (!sources) return card('—','Source list unavailable');
+  const matching = sources.filter(s => (s.provider === 'github') === deployments);
   const visible = matching.filter(s => s.available && s.canRead);
   const attention = matching.some(s => !s.available || s.accessError);
-  if (visible.length) return card(page,visible.length,attention ? 'A source needs attention' :
-    page === 'deployments' ? 'GitHub Actions sources' : 'Readable database sources');
-  if (attention) return card(page,'—','Source needs attention');
-  if (matching.length) return card(page,'—','Read grant required');
-  return card(page,'—',canManage(role) ? 'Not connected' : 'No sources shared');
+  if (visible.length) return card(visible.length,attention?'A source needs attention':
+    deployments?'Readable GitHub Actions sources':'Readable database sources');
+  if (attention) return card('—','Source needs attention');
+  if (matching.length) return card('—','Read grant required');
+  return card('—',canManage(role)?'Not connected':'No sources shared');
 }
 
-export function workspaceOverview({connections,sources,role}) {
-  const cards = canBrowse(role) ? card('infrastructure',connections?.length || '—',
-    !connections ? 'Inventory unavailable' : connections.some(c => c.accessError) ? 'Provider check needs attention' :
-      connections.length ? 'DigitalOcean connections' : canManage(role) ? 'Not connected' : 'No connections shared') +
-    sourceCard('databases',sources,role) + sourceCard('deployments',sources,role) : '';
-  const inventory = connections?.length ? '<section class="panel team-section"><div class="panel-head"><div><h2>DigitalOcean snapshots</h2>'+
-    '<p>Counts and last successful provider checks per authorized connection.</p></div><a class="text-link" href="#/infrastructure">Browse</a></div>'+
-    '<div class="team-section-body">'+table(['Connection','Environment','Droplets','Rows available','Last successful check','Check status'],
-      connections.map(c => [c.label,c.environment,c.count,c.resources.length,date(c.checkedAt),c.accessError || 'Snapshot available']))+'</div></section>' : '';
-  return '<div class="metrics" aria-label="Workspace integrations">'+cards+card('monitoring','—','Not connected')+'</div>'+inventory;
+function computeCard(connections,role) {
+  const card = (value,hint) => metric('infrastructure','Compute instances',value,hint,'purple');
+  if (!connections) return card('—','Inventory unavailable');
+  if (!connections.length) return card('—',canManage(role)?'Not connected':'No connections shared');
+  const ids = new Set(connections.flatMap(item=>item.resources.map(resource=>resource.id)));
+  const hint = connections.some(item=>item.accessError)?'Provider check needs attention':
+    connections.some(item=>item.resources.length<item.count)?'Partial inventory · visible instances':'Distinct instances in snapshots';
+  return card(ids.size,hint);
+}
+
+function panel(title,description,page,body) {
+  return '<section class="panel">'+panelHeading(title,description,
+    '<a class="text-link" href="'+href(page)+'">View '+pages[page].label.toLowerCase()+'</a>')+
+    '<div class="team-section-body">'+body+'</div></section>';
+}
+function inventoryRows(connections) {
+  if (!connections?.length) return '<p class="team-empty">'+(connections?'No inventory in this scope.':'Inventory unavailable.')+'</p>';
+  return '<div class="provider-list">'+connections.slice(0,5).map(item=>'<a class="provider-row" href="'+href('infrastructure',item.id)+'">'+
+    '<span class="provider-logo do" aria-hidden="true">D</span><div><strong>'+esc(item.label)+'</strong><small>'+esc(item.environment)+
+    ' · '+esc(item.resources.length)+' of '+esc(item.count)+' rows</small><small>Last successful check <time datetime="'+esc(item.checkedAt)+'">'+
+    esc(date(item.checkedAt))+'</time></small><small>'+esc(snapshotStatus(item))+'</small></div><b aria-label="Droplets">'+esc(item.count)+
+    '</b><span class="provider-arrow">'+icon('right',15)+'</span></a>').join('')+'</div>';
+}
+
+export function workspaceOverview({connections,sources,role,widgets=Object.keys(widgetNames),runs=[]}) {
+  const browse = canBrowse(role);
+  const cards = browse ? computeCard(connections,role)+sourceCard('databases',sources,role)+
+    sourceCard('deployments',sources,role) : '';
+  const panels = {
+    health:panel('Service health','Endpoint and workload checks','monitoring','<p class="team-empty">Monitoring is not connected.</p>'),
+    operations:browse?panel('Recent operations','GitHub workflow activity observed in this session','deployments',
+      runs.length?table(['Workflow','Ref','Outcome','Observed'],runs.map(run=>[run.workflow,run.ref,
+        run.conclusion||run.status,date(run.checkedAt)])):'<p class="team-empty">Open Deployments to read workflow history.</p>'):null,
+    inventory:browse?panel('Resource inventory','DigitalOcean snapshots by authorized connection','infrastructure',inventoryRows(connections)):null
+  };
+  const alerts = panel('Active alerts','Incident response','alerts','<p class="team-empty">Alert collection is not connected.</p>');
+  const [first,...rest] = widgets.map(widget=>panels[widget]).filter(Boolean);
+  return '<div class="metrics" aria-label="Workspace integrations">'+cards+metric('alerts','Active alerts','—','Not connected','orange')+'</div>'+
+    '<div class="overview-grid">'+(first||'')+alerts+'</div>'+
+    (rest.length?'<div class="overview-grid lower">'+rest.join('')+'</div>':'');
 }

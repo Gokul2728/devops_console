@@ -1,4 +1,5 @@
-import { canManage, date, esc, table } from './team-inventory.js';
+import { canManage, date, esc, snapshotStatus, table } from './team-inventory.js';
+import { inEnvironment } from './team-routes.js';
 
 const names = {postgresql:'PostgreSQL',mongodb:'MongoDB',github:'GitHub Actions'};
 const github = source => source?.provider === 'github';
@@ -37,16 +38,17 @@ function treeNode(label,value) {
 }
 
 // Each mounted instance belongs to exactly one authorized workspace. Nothing persists in storage.
-export function mountSources(root,{workspace,view,catalog:initialCatalog,selectedId,api,onUnauthorized}) {
+export function mountSources(root,{workspace,view,catalog:initialCatalog,selectedId,environment,api,onUnauthorized,onCatalog,onHistory}) {
   const manager = canManage(workspace.role);
   const workspacePath = '/team/api/workspaces/'+workspace.id;
   const isGit = view === 'deployments';
-  const matchesView = item => github(item) === isGit;
+  const matchesView = item => github(item) === isGit && inEnvironment(item,environment);
   const life = new AbortController();
   let task,unlock,sequence = 0,timer,backoff = 1;
+  let revalidating = false;
   let catalog = initialCatalog,source,objects = [],lastRead,filters;
   const find = selector => root.querySelector(selector);
-  const read = (suffix,method='GET',body,signal=life.signal) => api(workspacePath+'/sources'+suffix,method,body,signal);
+  const read = (suffix,method='GET',body,signal=life.signal,background=false) => api(workspacePath+'/sources'+suffix,method,body,signal,background);
   const bySource = suffix => '/'+source.id+suffix;
 
   function stop() {
@@ -79,7 +81,8 @@ export function mountSources(root,{workspace,view,catalog:initialCatalog,selecte
       esc(source.environment)+'</span><span>Last successful check <time data-source-check datetime="'+esc(source.checkedAt)+'">'+esc(date(source.checkedAt))+
       '</time></span><a class="text-link" href="#/sources/'+esc(workspace.id)+'/'+esc(source.id)+'">Link to source</a></div>' +
       (!source.available ? '<p class="team-warning">Registration removed or changed. An admin must re-enroll this source.</p>' : '') +
-      (source.accessError ? '<p class="team-warning">'+esc(source.accessError)+'</p>' : '') +
+      (source.accessError ? '<p class="team-warning" data-source-warning>'+esc(source.accessError)+'</p>' :
+        snapshotStatus(source)==='Stale snapshot' ? '<p class="team-warning" data-source-warning>Stale source check · Over 15 minutes old.</p>' : '') +
       '<div class="team-actions">'+(source.canRead && source.available ? command('open',isGit?'Open workflow history':'Browse database') : '') +
       (manager ? command('access','Source access') + (source.available ? command('rotate',isGit?'Revalidate installation':'Replace password') : '') +
         command('remove','Disconnect source') : '')+'</div>'+
@@ -99,6 +102,7 @@ export function mountSources(root,{workspace,view,catalog:initialCatalog,selecte
       const next = await read('');
       if (serial !== sequence) return;
       catalog = next;
+      onCatalog(next);
       const selected = catalog.sources.find(s=>s.id===selectedId);
       if (!selected?.canRead || !selected.available) filters = undefined;
       render();
@@ -107,6 +111,27 @@ export function mountSources(root,{workspace,view,catalog:initialCatalog,selecte
       if (error.status === 401) return onUnauthorized();
       root.innerHTML='<p role="alert">Sources unavailable: '+esc(error.message)+'</p>'+command('reload','Retry source list');
     }
+  }
+  async function revalidate() {
+    if (!source || task || revalidating || document.hidden || !navigator.onLine) return;
+    revalidating = true;
+    const serial = sequence;
+    try {
+      const next = await read('','GET',undefined,life.signal,true);
+      if (serial !== sequence) return;
+      onCatalog(next);
+      const current = next.sources.find(item=>item.id===source.id);
+      if (current && current.revision===source.revision && current.available===source.available &&
+          current.canRead===source.canRead && current.canQuery===source.canQuery) return;
+      clearDetail();
+      catalog = next;
+      render();
+      message('Source access changed. Review the available sources and permissions.',true);
+    } catch (error) {
+      if (serial !== sequence) return;
+      if (error.status === 401) return onUnauthorized();
+      if (error.status === 403 || error.status === 404) await load();
+    } finally { revalidating = false; }
   }
   async function work(label,run,done,{retainEditor = false} = {}) {
     stop();
@@ -129,6 +154,7 @@ export function mountSources(root,{workspace,view,catalog:initialCatalog,selecte
         checked.dateTime = result.checkedAt;
         checked.textContent = date(result.checkedAt);
         source.checkedAt = result.checkedAt;
+        find('[data-source-warning]')?.remove();
       }
       message(label+' completed in '+Math.round(performance.now()-start)+' ms.');
       await done(result);
@@ -258,8 +284,10 @@ export function mountSources(root,{workspace,view,catalog:initialCatalog,selecte
     const input=Object.fromEntries([...new FormData(find('[data-history]'))].filter(([,v])=>v!==''));
     filters = input;
     return work('Read workflow history',s=>read(bySource('/history'),'POST',{...input,page},s),r=>{
+      if (page === 1) onHistory(source,r);
       lastRead={mode:'history',result:r,page};
       find('[data-results]').innerHTML='<h4>Workflow runs</h4><p class="team-source">'+esc(source.label)+' · GitHub · '+esc(date(r.checkedAt))+'</p>'+
+        '<p class="team-source">Runtime deployment evidence · Unavailable</p>'+
         (r.runs.length ? r.runs.map(run=>{
           const link = run.url?.startsWith('https://github.com/') ? '<a href="'+esc(run.url)+'" rel="noreferrer">View on GitHub</a>' : '';
           return '<article class="panel source-run"><h4>'+esc(run.workflow)+' · '+esc(run.status)+(run.conclusion?' / '+esc(run.conclusion):'')+'</h4>'+
@@ -327,7 +355,8 @@ export function mountSources(root,{workspace,view,catalog:initialCatalog,selecte
     await work('Verify source',s=>read(test?'/test':rotate?bySource(''):'',rotate?'PUT':'POST',data,s),
       test ? ()=>message('Connection verified. Re-enter the password if required, then verify and save.') : async r=>{ selectedId=r.id; await load(); });
   });
-  document.addEventListener('visibilitychange',schedule,{signal:life.signal});
+  document.addEventListener('visibilitychange',()=>{ schedule(); void revalidate(); },{signal:life.signal});
+  const permissionsTimer = setInterval(()=>void revalidate(),45000);
   render();
-  return () => { stop(); life.abort(); root.replaceChildren(); };
+  return () => { clearInterval(permissionsTimer); stop(); life.abort(); root.replaceChildren(); };
 }

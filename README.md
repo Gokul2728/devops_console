@@ -1,6 +1,6 @@
 # OpsDeck
 
-OpsDeck brings connected infrastructure, databases, deployment history and workspace access into one signed-in DevOps console. On the self-hosted app, `/` opens the live workspace and `/demo` opens the sample preview.
+OpsDeck brings connected infrastructure, databases, deployment history and workspace access into one signed-in DevOps console. On the self-hosted app, both `/` and `/demo` enter the live workspace. `/preview` opens the sample dashboard.
 
 ## Hosted v0.3 pilot
 
@@ -18,26 +18,28 @@ Run `node server/local.mjs` from the repository root and open `http://127.0.0.1:
 
 Run `node scripts/build.mjs && node --test` on Node.js 24. The build embeds the browser assets in the Sites Worker artifact. Tests cover the built artifact, authentication boundaries, credential encryption and rotation, and simulated provider APIs. Database migrations are in `drizzle/`.
 
-## v0.4 self-hosted team pilot
+## v0.4 D live dashboard
 
-Use the standalone Node server with PostgreSQL, an HTTPS reverse proxy, and a trusted OIDC provider. The signed-in console uses the dashboard's sidebar, top bar and overview layout throughout. Choose a workspace in the top bar to scope every page. The hosted v0.3 Worker and its D1 database have their own configuration and credentials.
+Use the standalone Node server with PostgreSQL, an HTTPS reverse proxy and a trusted OIDC provider. The live console uses the Demo sidebar, top bar, metrics, widgets and responsive navigation. Use the workspace and environment selectors to scope resource views and search. Audit and membership administration are workspace-wide. The hosted v0.3 Worker uses its own configuration and credentials.
 
 | Page | Data and actions |
 | --- | --- |
-| Overview | Authorized connection and readable-source counts, with DigitalOcean snapshot counts and freshness per connection |
+| Overview | Authorized inventory and readable-source counts, provider snapshots, and GitHub workflow activity read in this session |
 | Infrastructure | Droplet snapshots and scoped refresh, connection setup and member access |
 | Databases | Enrolled PostgreSQL/MongoDB explorers, with separate metadata and query grants |
 | Deployments | Selected GitHub App repository runs and job attempts |
 | Audit log and Settings | Scoped audit activity, connections, invitations and member roles |
 | Monitoring, Alerts, Storage and Operations | Integration and capability status until each release enables its workflows |
 
-**Reload overview** rereads scoped summaries from OpsDeck. Use **Infrastructure → Refresh from provider** to check DigitalOcean. Each connection keeps its own count and last successful check, since credentials can cover overlapping resources. The **Sample preview** link opens the fixture dashboards. **Open live workspace** returns to the signed-in console.
+**Reload overview** reads scoped summaries from OpsDeck. Overview revalidates while visible and uses the current session’s summaries during navigation. Use **Infrastructure → Refresh from provider** to check DigitalOcean. Inventory counts are deduplicated across visible snapshots, with per-connection coverage and last successful check shown separately. The console clears protected data on scope changes, expiry and sign-out. Theme and widget layout are the live console's browser preferences. First open the app online to update any old OpsDeck service worker and enable the disconnected screen.
 
-See the [source enrollment and upgrade guide](deploy/sources.md) before deploying B-C. The [delivery roadmap](ROADMAP.md) tracks acceptance and later releases.
+The existing v0.4 B–C schema version 2 supports v0.4 D. See the [source enrollment guide](deploy/sources.md) and the [delivery roadmap](ROADMAP.md) for AWS release gates.
 
 ### Deploy
 
-For a single staging server, use the [Docker Compose deployment](deploy/README.md). If you deploy with CapRover, follow the [CapRover setup and 502 checks](deploy/README.md#caprover) as well as the database and OIDC requirements below.
+On AWS, follow the protected workflow and reviewed release branch procedure. Retain the previous image digest, RDS backup, CA and keyring. Use the full reviewed SHA for `publish-only`, then pass the exact scanned digest to `deploy-existing`. [AWS deployment guide](https://github.com/trapnexadmin/devops_console/blob/main/deploy/aws/README.md)
+
+For a standalone staging server, use the [Docker Compose deployment](deploy/README.md).
 
 1. Provision a dedicated PostgreSQL database and a dedicated, non-superuser OpsDeck database role. Keep the database on a private network, enforce TLS for remote database connections, and take encrypted backups. Apply migrations with a role that owns the app tables. A separate runtime role can be granted the table permissions used by the app.
 2. Register a confidential OIDC web application with the exact callback `https://your-opsdeck-host/auth/callback`. Allow the authorization code flow with PKCE S256. Configure your provider to include verified email claims in the ID token for invitations. Set `OPSDECK_BOOTSTRAP_SUBJECT` to your own stable OIDC `sub` from this client to create the initial workspace owner. The first eligible sign-in claims the empty primary workspace. Remove the bootstrap setting afterward.

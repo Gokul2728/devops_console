@@ -1,21 +1,60 @@
 import { icon } from './icons.js';
+import { environmentNames, href as pageLink, org, panelHeading, select as picker, widgetNames } from './console-ui.js';
 import { button, canBrowse, canManage, date, esc, inventoryOverview, table } from './team-inventory.js';
-import { canOpen, navLink, pageLink, pages, workspaceOverview, workspaceRoute } from './team-console.js';
+import { canOpen, navLink, pages, workspaceOverview } from './team-console.js';
+import { consoleHash, inEnvironment, workspaceRoute } from './team-routes.js';
 import { mountSources } from './team-sources.js';
 
 const main = document.querySelector('#team-main');
 const dialog = document.querySelector('#team-dialog');
 let disposeSources;
 let pageLoad;
+let overviewTimer;
 const roles = ['admin','operator','viewer','auditor','approver'];
-const state = { user:null, workspaces:[], workspace:null, page:'overview' };
+const state = { user:null, workspaces:[], workspace:null, environment:'all', page:'overview' };
+const summaries = new Map();
+const workflowReads = new Map();
+const summaryRefreshMs = 45000;
+const themes = ['dark','light','system'];
+const preferencesKey = 'opsdeck.console.preferences.v1';
+const preferences = readPreferences();
+document.documentElement.dataset.theme = preferences.theme;
+document.getElementById('team-brand').innerHTML = org();
+document.getElementById('team-header-brand').innerHTML = org();
 const options = (values, selected) => values.map(value => '<option' + (value === selected ? ' selected' : '') + '>' + esc(value) + '</option>').join('');
 const workspacePath = (suffix,workspace = state.workspace) => '/team/api/workspaces/' + workspace.id + suffix;
 const connectionPath = (id, suffix = '') => workspacePath('/connections/' + id + suffix);
 
-async function api(path, method = 'GET', values, signal) {
+function readPreferences() {
+  let saved;
+  try { saved = JSON.parse(localStorage.getItem(preferencesKey)); } catch { /* Storage is optional. */ }
+  return { theme:themes.includes(saved?.theme)?saved.theme:'dark',
+    widgets:Array.isArray(saved?.widgets)?[...new Set(saved.widgets.filter(name=>typeof name==='string' && Object.hasOwn(widgetNames,name)))]:Object.keys(widgetNames) };
+}
+function savePreferences() {
+  try { localStorage.setItem(preferencesKey,JSON.stringify(preferences)); } catch { /* Storage is optional. */ }
+}
+function changeScope(workspace,environment) {
+  if (workspace?.id !== state.workspace?.id || environment !== state.environment) {
+    summaries.clear();
+    workflowReads.clear();
+  }
+  state.workspace = workspace;
+  state.environment = environment;
+}
+const rememberSummary = (key,items) => summaries.set(key,{items,readAt:Date.now()});
+function rememberSources(sources) {
+  rememberSummary('sources',sources);
+  const authorized = new Map(sources.filter(source=>source.canRead && source.available).map(source=>[source.id,source.revision]));
+  for (const [id,record] of workflowReads) {
+    if (authorized.get(id) !== record.revision || !authorized.has(id)) workflowReads.delete(id);
+  }
+}
+
+async function api(path, method = 'GET', values, signal, background = false) {
   const response = await fetch(path,{
-    method, cache:'no-store', headers:{ Accept:'application/json', ...(values ? { 'Content-Type':'application/json' } : {}) },
+    method, cache:'no-store', headers:{ Accept:'application/json', ...(values ? { 'Content-Type':'application/json' } : {}),
+      ...(background ? { 'X-OpsDeck-Refresh':'1' } : {}) },
     body:values ? JSON.stringify(values) : undefined,
     signal:signal ? AbortSignal.any([signal,AbortSignal.timeout(35000)]) : AbortSignal.timeout(25000)
   });
@@ -26,8 +65,7 @@ async function api(path, method = 'GET', values, signal) {
   if (!response.ok) throw Object.assign(new Error(result.error || 'Request failed.'),{ status:response.status });
   return result;
 }
-const heading = (title, body) => '<div class="panel-head"><div><h2>' + esc(title) + '</h2>' + (body ? '<p>' + esc(body) + '</p>' : '') + '</div></div>';
-const wrap = (title, description, inner) => '<section class="panel team-section">' + heading(title,description) + '<div class="team-section-body">' + inner + '</div></section>';
+const wrap = (title, description, inner) => '<section class="panel team-section">' + panelHeading(title,description) + '<div class="team-section-body">' + inner + '</div></section>';
 function memberPanels({members,invitations}) {
   const memberRows = members.map(m => '<div class="team-member"><span>' + esc(m.email || m.id) + '</span><div class="team-controls">' +
     (m.role === 'owner' ? '<span>owner</span>' : '<select class="team-select" data-role-for="' + esc(m.id) +
@@ -50,30 +88,40 @@ function auditPanel(events) {
     '<p>No events recorded.</p>');
 }
 function updateChrome() {
-  const {workspace,page} = state;
+  const {workspace,page,environment} = state;
   const sidebar = document.getElementById('team-sidebar');
   const crumb = document.getElementById('team-crumb');
   const scope = document.getElementById('team-scope');
+  const mobile = document.getElementById('team-mobile-nav');
+  document.querySelector('#team-header-brand .brand small').textContent = workspace ? 'Live workspace · '+workspace.role : 'Operations console';
   document.getElementById('application').classList.toggle('has-workspace',!!workspace);
-  sidebar.hidden = crumb.hidden = scope.hidden = !workspace;
+  sidebar.hidden = crumb.hidden = scope.hidden = mobile.hidden = !workspace;
   if (!workspace) {
     document.getElementById('team-workspace').replaceChildren();
     document.getElementById('team-navigation').replaceChildren();
     crumb.replaceChildren();
     scope.replaceChildren();
+    mobile.replaceChildren();
     return;
   }
   const active = document.activeElement?.id;
   const visible = Object.keys(pages).filter(name => canOpen(name,workspace.role));
   document.getElementById('team-workspace').innerHTML = '<span class="work-icon">'+icon('layers')+'</span><div><strong>'+
     esc(workspace.name)+'</strong><small>Live workspace · '+esc(workspace.role)+'</small></div>';
-  document.getElementById('team-navigation').innerHTML = '<div class="nav-group">'+visible.map(name => navLink(name,page)).join('')+'</div>';
+  const management = ['alerts','operations','audit','settings'];
+  const menu = (items,label) => '<div class="nav-group"><div class="nav-label">'+label+'</div>'+items.map(name=>navLink(name,page)).join('')+'</div>';
+  document.getElementById('team-navigation').innerHTML = menu(visible.filter(name=>!management.includes(name)),'WORKSPACE')+
+    menu(visible.filter(name=>management.includes(name)),'MANAGEMENT');
   crumb.innerHTML = '<span>Workspace</span>'+icon('right',14)+'<strong>'+pages[page].label+'</strong>';
-  scope.innerHTML = '<div class="team-control"><select id="workspace-select" aria-label="Workspace">'+state.workspaces.map(w =>
-    '<option value="'+esc(w.id)+'"'+(w.id === workspace.id?' selected':'')+'>'+esc(w.name)+'</option>').join('')+'</select></div>'+
-    '<div class="team-control team-mobile-pages"><select id="page-select" aria-label="Console page">'+visible.map(name =>
-      '<option value="'+name+'"'+(name===page?' selected':'')+'>'+pages[name].label+'</option>').join('')+'</select></div>';
-  if (active === 'workspace-select' || active === 'page-select') document.getElementById(active)?.focus();
+  scope.innerHTML = (canBrowse(workspace.role)?'<button class="search-btn" id="team-search" data-act="search" aria-label="Search workspace">'+
+    icon('search',17)+'<span>Search workspace</span><kbd>Ctrl K</kbd></button>':'')+
+    picker('workspace-select','Workspace',state.workspaces.map(w=>[w.id,w.name]),workspace.id)+
+    picker('env-select','Environment',Object.entries(environmentNames),environment)+
+    '<button class="icon-btn" id="theme-toggle" data-act="theme" aria-label="Change theme" title="Theme · '+preferences.theme+'">'+icon('sun',17)+'</button>';
+  mobile.innerHTML = [['overview','Home'],['infrastructure','Resources'],['databases','Databases'],['deployments','Deploys']]
+    .filter(([name])=>visible.includes(name)).map(([name,label])=>navLink(name,page,label)).join('')+
+    '<button class="team-mobile-more" type="button" data-act="pages">'+icon('more',19)+'<span>More</span></button>';
+  if (['workspace-select','env-select','theme-toggle'].includes(active)) document.getElementById(active)?.focus();
 }
 function pageFrame(page) {
   state.page = page;
@@ -81,8 +129,9 @@ function pageFrame(page) {
   updateChrome();
   const {label,description,unavailable} = pages[page];
   const reload = button('reload',page === 'overview' ? 'Reload overview' : 'Reload');
+  const actions = page === 'overview' ? button('customize','Customize')+reload : unavailable ? '' : reload;
   main.innerHTML = '<div class="page-head"><div><h1>'+label+'</h1><p>'+description+'</p></div>'+
-    (unavailable ? '' : '<div class="head-actions">'+reload+'</div>')+'</div>'+
+    (actions ? '<div class="head-actions">'+actions+'</div>' : '')+'</div>'+
     '<p role="status" class="team-feedback" id="team-status"></p><div id="team-content"></div>';
   if (keepReloadFocus) main.querySelector('[data-act="reload"]')?.focus({preventScroll:true});
   return document.getElementById('team-content');
@@ -95,11 +144,57 @@ function status(message, isError = false) {
   }
 }
 function clearPage() {
+  clearInterval(overviewTimer);
   pageLoad?.abort();
   disposeSources?.();
   disposeSources = undefined;
   if (dialog.open) dialog.close();
   dialog.replaceChildren();
+}
+async function showOverview(content,{read,role,signal}) {
+  const paint = (revalidated = false) => {
+    const scoped = key => summaries.get(key)?.items.filter(item=>inEnvironment(item,state.environment));
+    const sources = scoped('sources');
+    const historySources = revalidated ? (sources??[]).filter(source=>source.canRead && source.available && !source.accessError) : [];
+    const runs = historySources.flatMap(source=>{
+      const record = workflowReads.get(source.id);
+      return record?.revision===source.revision ? record.runs : [];
+    }).sort((a,b)=>new Date(b.checkedAt)-new Date(a.checkedAt)).slice(0,4);
+    content.innerHTML = workspaceOverview({role,sources,runs,connections:scoped('connections'),widgets:preferences.widgets});
+  };
+  if (!canBrowse(role)) { paint(); return; }
+  for (const [key,entry] of summaries) {
+    if (Date.now()-entry.readAt >= summaryRefreshMs) summaries.delete(key);
+  }
+  if (summaries.size) { paint(); status('Refreshing workspace summary…'); }
+  let pending = false;
+  const refresh = async (background = false) => {
+    if (signal.aborted || pending) return;
+    pending = true;
+    const keys = ['connections','sources'];
+    const results = await Promise.allSettled(keys.map(key=>read('/'+key,background)));
+    pending = false;
+    if (signal.aborted) return;
+    if (results.some(result=>result.reason?.status===401)) return signedOut();
+    for (const [i,result] of results.entries()) {
+      const key = keys[i];
+      if (result.status === 'fulfilled') {
+        if (key === 'sources') rememberSources(result.value.sources);
+        else rememberSummary(key,result.value[key]);
+      }
+      else summaries.delete(key);
+    }
+    paint(true);
+    status('');
+  };
+  await refresh();
+  const refreshVisible = () => {
+    if (!document.hidden && navigator.onLine && !dialog.open) void refresh(true);
+  };
+  if (!signal.aborted) {
+    overviewTimer = setInterval(refreshVisible,summaryRefreshMs);
+    document.addEventListener('visibilitychange',refreshVisible,{signal});
+  }
 }
 async function loadPage({focus = false} = {}) {
   clearPage();
@@ -109,7 +204,7 @@ async function loadPage({focus = false} = {}) {
   const route = workspaceRoute(location.hash);
   const linked = route.workspaceId && state.workspaces.find(w => w.id === route.workspaceId);
   const workspace = linked || state.workspace;
-  state.workspace = workspace;
+  changeScope(workspace,workspace?.id===state.workspace?.id?state.environment:'all');
   if (!workspace) {
     updateChrome();
     main.innerHTML = '<section class="panel team-login"><h1>No workspace access</h1><p>Ask a workspace owner for an invitation.</p></section>';
@@ -132,23 +227,25 @@ async function loadPage({focus = false} = {}) {
     return true;
   }
   content.innerHTML = '<p role="status">Loading workspace data…</p>';
-  const read = path => api(workspacePath(path,workspace),'GET',undefined,signal);
+  const read = (path,background) => api(workspacePath(path,workspace),'GET',undefined,signal,background);
   try {
     if (page === 'overview') {
-      const requests = canBrowse(role) ? [read('/connections'),read('/sources')] : [];
-      const [cloud,sources] = await Promise.allSettled(requests);
-      if (signal.aborted) return;
-      if ([cloud,sources].some(r => r?.reason?.status === 401)) return signedOut();
-      content.innerHTML = workspaceOverview({role,connections:cloud?.value?.connections,sources:sources?.value?.sources});
+      await showOverview(content,{read,role,signal});
     } else if (page === 'infrastructure') {
       const {connections} = await read('/connections');
       if (signal.aborted) return;
-      content.innerHTML = inventoryOverview(connections,role);
+      rememberSummary('connections',connections);
+      const scoped = connections.filter(item=>inEnvironment(item,state.environment));
+      const selected = route.connectionId && scoped.find(item=>item.id===route.connectionId);
+      content.innerHTML = route.connectionId && !selected ? '<p class="panel team-empty" role="alert">This connection is unavailable in this scope.</p>' :
+        inventoryOverview(selected?[selected]:scoped,role,state.environment);
+      if (route.connectionId) content.insertAdjacentHTML('beforeend','<a class="text-link" href="#/infrastructure">All infrastructure</a>');
     } else if (page === 'databases' || page === 'deployments') {
       const catalog = await read('/sources');
       if (signal.aborted) return;
+      rememberSources(catalog.sources);
       if (route.sourceId) {
-        const source = catalog.sources.find(s => s.id === route.sourceId);
+        const source = catalog.sources.find(s => s.id === route.sourceId && inEnvironment(s,state.environment));
         if (!source) {
           content.innerHTML = '<p class="panel team-empty" role="alert">This source is unavailable to you.</p>';
           return;
@@ -160,7 +257,12 @@ async function loadPage({focus = false} = {}) {
         }
       }
       content.innerHTML = '<section id="team-sources" class="panel team-section" aria-label="'+pages[page].label+'"></section>';
-      disposeSources = mountSources(content.firstElementChild,{workspace,view:page,catalog,selectedId:route.sourceId,api,onUnauthorized:signedOut});
+      disposeSources = mountSources(content.firstElementChild,{workspace,view:page,catalog,selectedId:route.sourceId,environment:state.environment,
+        api,onUnauthorized:signedOut,onCatalog:next=>rememberSources(next.sources),onHistory:(source,result)=>{
+          workflowReads.set(source.id,{revision:source.revision,runs:result.runs.slice(0,4).map(run=>({
+            workflow:run.workflow,ref:run.ref,status:run.status,conclusion:run.conclusion,checkedAt:result.checkedAt
+          }))});
+        }});
     } else if (page === 'audit') {
       const {events} = await read('/audit');
       if (signal.aborted) return;
@@ -176,6 +278,8 @@ async function loadPage({focus = false} = {}) {
     return true;
   } catch (error) {
     if (signal.aborted) return;
+    if (page === 'infrastructure') summaries.delete('connections');
+    if (page === 'databases' || page === 'deployments') summaries.delete('sources');
     if (error.status === 401) return signedOut();
     content.innerHTML = '<section role="alert" class="panel team-empty"><h2>'+pages[page].label+
       ' unavailable</h2><p>'+esc(error.message)+' Use Reload to try again.</p></section>';
@@ -185,6 +289,66 @@ function show(title, body) {
   dialog.innerHTML = '<div class="panel-head"><h2 id="team-dialog-title">' + esc(title) + '</h2>' +
     button('close','Close') + '</div><div class="team-dialog-body">' + body + '</div>';
   if (!dialog.open) dialog.showModal();
+}
+function openSearch() {
+  show('Search workspace','<label class="sr-only" for="team-search-input">Connection, source or Droplet</label>'+
+    '<input id="team-search-input" class="search-input" type="search" maxlength="80" placeholder="Connection, source or Droplet">'+
+    '<div id="search-results" role="status">Enter at least two characters.</div>');
+  const input = dialog.querySelector('input');
+  const results = dialog.querySelector('#search-results');
+  const path = workspacePath('/search');
+  const environment = state.environment;
+  const pageSignal = pageLoad.signal;
+  let timer, request;
+  async function search(query,signal) {
+    results.textContent = 'Searching…';
+    try {
+      const {hits} = await api(path+'?'+new URLSearchParams({q:query,environment}),'GET',undefined,signal);
+      if (signal.aborted) return;
+      results.innerHTML = hits.length?hits.filter(hit=>consoleHash(hit.href)).map(hit=>
+        '<a class="search-result" href="'+esc(hit.href)+'">'+icon('search',15)+'<span>'+esc(hit.label)+
+        '</span><small>'+esc(hit.detail)+'</small></a>').join(''):'No matching resources in this scope.';
+    } catch (error) {
+      if (signal.aborted) return;
+      if (error.status === 401) return signedOut();
+      results.textContent = error.message;
+    }
+  }
+  input.addEventListener('input',()=>{
+    clearTimeout(timer);
+    request?.abort();
+    const query = input.value.trim();
+    if (query.length < 2) { results.textContent = 'Enter at least two characters.'; return; }
+    request = new AbortController();
+    const signal = AbortSignal.any([pageSignal,request.signal]);
+    timer = setTimeout(()=>void search(query,signal),250);
+  });
+  dialog.addEventListener('close',()=>{ clearTimeout(timer); request?.abort(); },{once:true});
+  input.focus();
+}
+function customize(order = [...preferences.widgets,...Object.keys(widgetNames).filter(name=>!preferences.widgets.includes(name))],
+  visible = preferences.widgets, focusWidget) {
+  show('Customize dashboard','<form id="widget-form"><div class="widget-list">'+order.map((name,index)=>
+    '<div class="widget-row"><label><input type="checkbox" name="widget" value="'+name+'"'+
+    (visible.includes(name)?' checked':'')+'> '+widgetNames[name]+'</label><button type="button" class="btn" data-move="'+name+
+    '" aria-label="Move '+widgetNames[name]+' up"'+(index?'':' disabled')+'>Move up</button></div>').join('')+
+    '</div><button type="submit" class="btn primary">Save layout</button></form>');
+  const form = dialog.querySelector('#widget-form');
+  const selected = () => new FormData(form).getAll('widget');
+  form.addEventListener('click',event=>{
+    const name = event.target.closest('[data-move]')?.dataset.move;
+    if (!name) return;
+    const index = order.indexOf(name);
+    [order[index-1],order[index]] = [order[index],order[index-1]];
+    customize(order,selected(),name);
+  });
+  form.addEventListener('submit',event=>{
+    event.preventDefault();
+    preferences.widgets = selected();
+    savePreferences();
+    void loadPage();
+  });
+  if (focusWidget) form.querySelector('input[value="'+focusWidget+'"]').focus();
 }
 function connectionForm(id) {
   show(id ? 'Replace DigitalOcean token' : 'Connect DigitalOcean',
@@ -201,6 +365,16 @@ async function runAction(target) {
   if (act === 'close') return dialog.close();
   if (!state.workspace) return;
   if (act === 'reload') return loadPage();
+  if (act === 'search') return openSearch();
+  if (act === 'customize') return customize();
+  if (act === 'theme') {
+    preferences.theme = themes[(themes.indexOf(preferences.theme)+1)%themes.length];
+    document.documentElement.dataset.theme = preferences.theme;
+    savePreferences();
+    return updateChrome();
+  }
+  if (act === 'pages') return show('Workspace pages','<nav aria-label="Workspace pages">'+
+    Object.keys(pages).filter(name=>canOpen(name,state.workspace.role)).map(name=>navLink(name,state.page)).join('')+'</nav>');
   if (act === 'connect' || act === 'rotate') return connectionForm(id);
   target.disabled = true;
   const {signal} = pageLoad;
@@ -244,6 +418,7 @@ async function runAction(target) {
   } finally { target.disabled = false; }
 }
 document.addEventListener('click',event => {
+  if (event.target.closest('#team-dialog a[href^="#/"]')) dialog.close();
   if (event.target.closest('.skip')) {
     event.preventDefault();
     main.focus();
@@ -252,12 +427,22 @@ document.addEventListener('click',event => {
   const button = event.target.closest('[data-act]');
   if (button) void runAction(button);
 });
+document.addEventListener('keydown',event=>{
+  if ((!event.ctrlKey && !event.metaKey) || event.key.toLowerCase() !== 'k' || dialog.open || !canBrowse(state.workspace?.role)) return;
+  event.preventDefault();
+  openSearch();
+});
 document.addEventListener('change',event => {
-  if (event.target.id === 'page-select') location.hash = pageLink(event.target.value);
+  if (event.target.id === 'env-select') {
+    changeScope(state.workspace,event.target.value);
+    history.replaceState(null,'',pageLink(state.page));
+    void loadPage();
+    return;
+  }
   if (event.target.id !== 'workspace-select') return;
   const workspace = state.workspaces.find(w => w.id === event.target.value);
   if (!workspace) return;
-  state.workspace = workspace;
+  changeScope(workspace,'all');
   const page = canOpen(state.page,workspace.role) ? state.page : 'overview';
   history.replaceState(null,'',pageLink(page));
   void loadPage();
@@ -274,7 +459,7 @@ document.addEventListener('submit',async event => {
   button.disabled = true;
   try {
     if (form.id === 'login-form') {
-      const { location:destination } = await api(form.action,'POST');
+      const { location:destination } = await api(form.action,'POST',{returnTo:consoleHash(location.hash)});
       const authorize = new URL(destination);
       if (authorize.protocol !== 'https:') throw new Error('Invalid identity provider URL.');
       location.assign(authorize.href);
@@ -304,7 +489,8 @@ document.addEventListener('submit',async event => {
 });
 function signedOut() {
   clearPage();
-  Object.assign(state,{user:null,workspaces:[],workspace:null,page:'overview'});
+  changeScope(null,'all');
+  Object.assign(state,{user:null,workspaces:[],page:'overview'});
   updateChrome();
   document.querySelector('#account').replaceChildren();
   main.replaceChildren(document.querySelector('#signed-out').content.cloneNode(true));
@@ -316,14 +502,24 @@ function signedOut() {
   };
   if (Object.hasOwn(message,reason)) document.querySelector('#login-message').textContent = message[reason];
 }
-try {
-  const result = await api('/team/api/me');
-  state.user = result.user;
-  state.workspaces = result.workspaces;
-  state.workspace = state.workspaces[0] ?? null;
-  document.querySelector('#account').innerHTML = '<form method="post" action="/auth/logout"><button class="btn">Sign out</button></form>';
-  await loadPage();
-} catch (error) {
-  if (error.status === 401) signedOut();
-  else main.textContent = error.message;
+async function startConsole() {
+  try {
+    const result = await api('/team/api/me');
+    state.user = result.user;
+    state.workspaces = result.workspaces;
+    changeScope(state.workspaces[0]??null,'all');
+    document.getElementById('account').innerHTML = '<form method="post" action="/auth/logout"><button class="btn">Sign out</button></form>';
+    await loadPage();
+  } catch (error) {
+    if (error.status === 401) signedOut();
+    else main.textContent = navigator.onLine ? error.message : 'Workspace unavailable while offline.';
+  }
 }
+const updateConnectivity = () => { document.getElementById('team-offline').hidden = navigator.onLine; };
+window.addEventListener('offline',updateConnectivity);
+window.addEventListener('online',()=>{ updateConnectivity(); void (state.user?loadPage():startConsole()); });
+window.addEventListener('pagehide',event=>{ if (event.persisted) signedOut(); });
+window.addEventListener('pageshow',event=>{ if (event.persisted) void startConsole(); });
+updateConnectivity();
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(()=>{});
+await startConsole();

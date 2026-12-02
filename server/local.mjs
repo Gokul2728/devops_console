@@ -10,6 +10,7 @@ const assets = {
   'styles.css': 'text/css; charset=utf-8',
   'connected.js': 'text/javascript; charset=utf-8',
   'app.js': 'text/javascript; charset=utf-8',
+  'console-ui.js': 'text/javascript; charset=utf-8',
   'demo.js': 'text/javascript; charset=utf-8',
   'icons.js': 'text/javascript; charset=utf-8',
   'rehearsal.js': 'text/javascript; charset=utf-8',
