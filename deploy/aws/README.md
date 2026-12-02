@@ -40,6 +40,11 @@ before merging them into main.
   requests a Basic scan if no scan exists (requires ecr:StartImageScan). It waits for completion and
   fails closed on a scan error, timeout or critical findings; this does not
   certify package/dependency security. Review high and other findings manually.
+  This host uses Linux/AMD64. The workflow publishes a single runnable image
+  manifest with explicit platform-only push (no embedded provenance/SBOM
+  attestations in the release index). It retains the OCI revision label and
+  verifies the ECR media type before scanning the exact deployable digest.
+  Existing OCI indexes are rejected: publish a new image; do not bypass the scan.
   If Enhanced scanning is enabled later, review and adapt this basic-scan gate.
 * This is a single-host, in-place deployment: a short dashboard interruption
   is possible. Run in a maintenance window. Do not make simultaneous manual Compose

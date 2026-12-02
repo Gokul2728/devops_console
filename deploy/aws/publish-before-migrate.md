@@ -14,7 +14,11 @@ credentials.
    scans and reports the immutable digest. It does not invoke SSM or alter EC2.
    If an image was published but scanning failed, run **verify-existing** with
    that same SHA and digest; it checks the release tag and completes the scan
-   without rebuilding or invoking SSM.
+   without rebuilding or invoking SSM, provided the digest is a single image
+   manifest. An older OCI index/manifest list cannot be Basic-scanned; rerun
+   publish-only with image_digest empty to obtain a new Linux/AMD64 digest.
+   The new build disables embedded attestations and uses platform-specific
+   push, preserving the release SHA label on the scan/deployment image.
 3. Verify a successful scan and record the image digest and release SHA. On EC2,
    pull that exact digest using its existing ECR pull role, and verify the
    org.opencontainers.image.revision label. Follow the release's database

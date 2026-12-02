@@ -96,9 +96,11 @@ jobs:
           : "${AWS_DEPLOY_ROLE_ARN:?Set environment variable AWS_DEPLOY_ROLE_ARN}"
           : "${AWS_REGION:?Set environment variable AWS_REGION}"
           [[ "$AWS_INSTANCE_ID" =~ ^i-[0-9a-f]+$ ]]
-          docker build --platform linux/amd64 \
+          # ECR Basic cannot scan OCI indexes, including index-wrapped attestations.
+          docker buildx build --platform linux/amd64 --provenance=false --sbom=false --load \
             --label "org.opencontainers.image.revision=$RELEASE_SHA" \
             --tag ops-dashboard:release .
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' ops-dashboard:release)" = linux/amd64
       - name: Authenticate to AWS with short-lived OIDC credentials
         uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2 (Node.js 24)
         with:
@@ -119,7 +121,8 @@ jobs:
           ref="$registry/ops-dashboard:$tag"
           aws ecr get-login-password --region "$AWS_REGION" | docker login --username AWS --password-stdin "$registry"
           docker tag ops-dashboard:release "$ref"
-          docker push "$ref"
+          # Push only the actual runnable platform manifest, never a manifest list.
+          docker image push --platform linux/amd64 "$ref"
           digest="$(aws ecr describe-images --repository-name ops-dashboard --image-ids "imageTag=$tag" --query 'imageDetails[0].imageDigest' --output text)"
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
@@ -154,6 +157,27 @@ jobs:
           fi
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - name: Verify ECR digest is a scannable single image manifest
+        shell: bash
+        env:
+          IMAGE_DIGEST: ${{ steps.selected.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          media_type="$(aws ecr describe-images --repository-name ops-dashboard --image-ids "imageDigest=$IMAGE_DIGEST" --query 'imageDetails[0].imageManifestMediaType' --output text)"
+          case "$media_type" in
+            application/vnd.docker.distribution.manifest.v2+json|application/vnd.oci.image.manifest.v1+json)
+              printf 'Registry manifest media type: `%s`\n' "$media_type" >> "$GITHUB_STEP_SUMMARY"
+              ;;
+            application/vnd.oci.image.index.v1+json|application/vnd.docker.distribution.manifest.list.v2+json)
+              echo "::error::The selected digest is an image index, not a scannable platform manifest. Start a new publish-only run to build and push a single AMD64 image; leave image_digest blank."
+              exit 1
+              ;;
+            *)
+              echo "::error::Unsupported or missing registry manifest media type; scan and deployment blocked."
+              exit 1
+              ;;
+          esac
       - name: Require completed ECR basic scan with no critical findings
         shell: bash
         env:
@@ -194,6 +218,8 @@ jobs:
                       print("No ECR Basic scan exists yet; requesting one for this digest.")
                       start = ecr("start-image-scan")
                       if start.returncode != 0:
+                          if "UnsupportedImageTypeException" in start.stderr:
+                              fail("ECR rejected this image format; publish a new single-platform AMD64 image. " + start.stderr.strip())
                           if "LimitExceededException" not in start.stderr:
                               fail("Unable to start ECR scan; verify repository scanning and ecr:StartImageScan permission. " + start.stderr.strip())
                           print("Scan start reached a service limit; checking whether a scan is already running.")
