@@ -36,7 +36,8 @@ before merging them into main.
   Do not run migrations using the deployment workflow or restricted app user;
   schedule schema changes separately, with a rollback/compatibility plan.
 * ECR repository ops-dashboard already exists; keep immutable tags and scanning
-  enabled with Basic scan-on-push. The workflow waits for its completed scan and
+  enabled with Basic scan-on-push. The workflow briefly waits for scan-on-push and
+  requests a Basic scan if no scan exists (requires ecr:StartImageScan). It waits for completion and
   fails closed on a scan error, timeout or critical findings; this does not
   certify package/dependency security. Review high and other findings manually.
   If Enhanced scanning is enabled later, review and adapt this basic-scan gate.
@@ -148,7 +149,8 @@ the document. Missing environment-variable interpolation fails closed.
 5. The approved job builds the exact tested revision on GitHub's runner,
    authenticates via OIDC, publishes a unique immutable git-<sha>-<run>-<attempt>
    tag, resolves its digest, waits for the Basic scan with zero critical findings,
-   and sends the restricted SSM command.
+   and sends the restricted SSM command only in a deployment mode. For schema
+   changes or scan-only recovery, see [publish before migration](publish-before-migrate.md).
 6. EC2 pulls the digest, checks candidate schema/config/keyring/OIDC using
    current mounts with no port publication, stores a rollback Compose copy,
    recreates only ops-dashboard, then verifies container health and HTTPS /healthz

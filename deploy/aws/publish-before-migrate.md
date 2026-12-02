@@ -12,6 +12,9 @@ credentials.
    **publish-only** (the default). Leave image_digest empty. Approve the protected
    environment only after reviewing the revision. The job tests, builds, pushes,
    scans and reports the immutable digest. It does not invoke SSM or alter EC2.
+   If an image was published but scanning failed, run **verify-existing** with
+   that same SHA and digest; it checks the release tag and completes the scan
+   without rebuilding or invoking SSM.
 3. Verify a successful scan and record the image digest and release SHA. On EC2,
    pull that exact digest using its existing ECR pull role, and verify the
    org.opencontainers.image.revision label. Follow the release's database
@@ -32,5 +35,8 @@ credentials.
    compatible. Both deployment modes retain the normal EC2 preflight, health
    checks and rollback behavior. A failed preflight does not initiate migrations.
 
-No new GitHub IAM permissions, access keys or host script installation are
-required for these modes. The ECR repository must retain its immutable tags.
+The GitHub role must include ecr:StartImageScan for only the ops-dashboard
+repository (see the current IAM policy example). The workflow waits briefly for
+scan-on-push and requests a Basic scan once if no scan record exists. Existing
+completed scans are reused; critical findings and unavailable scans block release.
+No access keys or host script changes are required. Keep immutable ECR tags.
