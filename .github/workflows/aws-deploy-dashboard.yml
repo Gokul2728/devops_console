@@ -9,6 +9,19 @@ on:
         required: true
         type: string
         default: '45fe410d4e4aa6d6987d8d7ee0a241e84a9333ff'
+      mode:
+        description: Publish safely before a schema migration, deploy a published digest, or build and deploy
+        required: true
+        type: choice
+        default: publish-only
+        options:
+          - publish-only
+          - deploy-existing
+          - publish-and-deploy
+      image_digest:
+        description: Existing ECR sha256 digest (required only for deploy-existing)
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -33,11 +46,18 @@ jobs:
         id: revision
         env:
           REQUESTED_SHA: ${{ inputs.release_sha }}
+          DEPLOY_MODE: ${{ inputs.mode }}
+          REQUESTED_DIGEST: ${{ inputs.image_digest }}
         shell: bash
         run: |
           set -euo pipefail
           [[ "$REQUESTED_SHA" =~ ^[0-9a-f]{40}$ ]]
           test "$(git rev-parse HEAD)" = "$REQUESTED_SHA"
+          case "$DEPLOY_MODE" in
+            publish-only|publish-and-deploy) [[ -z "$REQUESTED_DIGEST" ]] ;;
+            deploy-existing) [[ "$REQUESTED_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] ;;
+            *) echo "::error::Invalid deployment mode"; exit 1 ;;
+          esac
           echo "sha=$REQUESTED_SHA" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
@@ -66,6 +86,7 @@ jobs:
           ref: ${{ needs.validate.outputs.release_sha }}
           persist-credentials: false
       - name: Build reviewed image before AWS login
+        if: inputs.mode != 'deploy-existing'
         shell: bash
         run: |
           set -euo pipefail
@@ -85,6 +106,7 @@ jobs:
           role-session-name: opsdeck-${{ github.run_id }}
           role-duration-seconds: 3600
       - name: Push immutable release and resolve image digest
+        if: inputs.mode != 'deploy-existing'
         id: publish
         shell: bash
         run: |
@@ -102,10 +124,39 @@ jobs:
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
           printf '### Published release\n- Revision: `%s`\n- Image: `%s`\n- Digest: `%s`\n' "$RELEASE_SHA" "$tag" "$digest" >> "$GITHUB_STEP_SUMMARY"
           docker logout "$registry"
+      - name: Verify existing digest belongs to the requested release
+        if: inputs.mode == 'deploy-existing'
+        id: existing
+        shell: bash
+        env:
+          REQUESTED_DIGEST: ${{ inputs.image_digest }}
+        run: |
+          set -euo pipefail
+          [[ "$REQUESTED_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          tags="$(aws ecr describe-images --repository-name ops-dashboard --image-ids "imageDigest=$REQUESTED_DIGEST" --query 'imageDetails[0].imageTags' --output json)"
+          python3 -c 'import json,re,sys; tags=json.load(sys.stdin); sys.exit(0 if isinstance(tags,list) and any(re.fullmatch(r"git-"+re.escape(sys.argv[1])+r"-[0-9]+-[0-9]+", t) for t in tags) else 1)' "$RELEASE_SHA" <<< "$tags"
+          echo "digest=$REQUESTED_DIGEST" >> "$GITHUB_OUTPUT"
+          printf '### Existing release\n- Revision: `%s`\n- Digest: `%s`\n' "$RELEASE_SHA" "$REQUESTED_DIGEST" >> "$GITHUB_STEP_SUMMARY"
+      - name: Select the immutable image digest
+        id: selected
+        shell: bash
+        env:
+          DEPLOY_MODE: ${{ inputs.mode }}
+          PUBLISHED_DIGEST: ${{ steps.publish.outputs.digest }}
+          EXISTING_DIGEST: ${{ steps.existing.outputs.digest }}
+        run: |
+          set -euo pipefail
+          if [[ "$DEPLOY_MODE" == deploy-existing ]]; then
+            digest="$EXISTING_DIGEST"
+          else
+            digest="$PUBLISHED_DIGEST"
+          fi
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
       - name: Require completed ECR basic scan with no critical findings
         shell: bash
         env:
-          IMAGE_DIGEST: ${{ steps.publish.outputs.digest }}
+          IMAGE_DIGEST: ${{ steps.selected.outputs.digest }}
         run: |
           set -euo pipefail
           aws ecr wait image-scan-complete --repository-name ops-dashboard --image-id "imageDigest=$IMAGE_DIGEST"
@@ -115,13 +166,18 @@ jobs:
             exit 1
           fi
           echo "ECR basic scan completed with no critical findings." >> "$GITHUB_STEP_SUMMARY"
+      - name: Finish publish-only without invoking SSM
+        if: inputs.mode == 'publish-only'
+        run: echo 'Image published and scan checked. EC2 and the database were not changed.' >> "$GITHUB_STEP_SUMMARY"
       - name: Deploy only via the restricted SSM document
+        if: inputs.mode == 'deploy-existing' || inputs.mode == 'publish-and-deploy'
         shell: bash
         env:
-          IMAGE_DIGEST: ${{ steps.publish.outputs.digest }}
+          IMAGE_DIGEST: ${{ steps.selected.outputs.digest }}
         run: |
           set -euo pipefail
           [[ "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          [[ "$AWS_INSTANCE_ID" =~ ^i-[0-9a-f]+$ ]]
           command_id="$(aws ssm send-command \
             --document-name OpsDeck-DeployDashboard --document-version '1' \
             --instance-ids "$AWS_INSTANCE_ID" \
