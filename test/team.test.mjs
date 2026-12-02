@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { createTeamHandler } from '../team/http.mjs';
+import { canOpen, workspaceOverview } from '../public/team-console.js';
+import { consoleHash, workspaceRoute } from '../public/team-routes.js';
+import { inventoryOverview } from '../public/team-inventory.js';
 import { createStore, migrate, rekey } from '../team/store.mjs';
 import { createVault } from '../team/vault.mjs';
 import { InventoryError } from '../server/digitalocean.mjs';
@@ -16,6 +21,30 @@ const nextToken = 'dop_v1_fictional-second-token';
 const key1 = randomBytes(32).toString('base64');
 const initialVault = createVault({ active:'first',keys:{ first:key1 } });
 
+test('team startup reports failed checks without exposing configuration values', async t => {
+  const entry = fileURLToPath(new URL('../team/start.mjs',import.meta.url));
+  const database = 'postgresql://opsdeck:private-db-password@127.0.0.1:1/opsdeck';
+  const secretFile = 'absent-private-oidc-secret-' + randomUUID();
+  const invalidKeyring = 'private-invalid-json-keyring';
+  const configured = {
+    OPSDECK_ORIGIN:origin, OPSDECK_DATABASE_URL:database, OPSDECK_OIDC_ISSUER:issuer, OPSDECK_OIDC_CLIENT_ID:'opsdeck'
+  };
+  for (const [name, env, message] of [
+    ['missing database URL', { OPSDECK_ORIGIN:origin }, 'Missing OPSDECK_DATABASE_URL.'],
+    ['missing OIDC secret', configured, 'Missing OPSDECK_OIDC_CLIENT_SECRET.'],
+    ['unreadable OIDC secret file', { ...configured,OPSDECK_OIDC_CLIENT_SECRET_FILE:secretFile }, 'Cannot read OPSDECK_OIDC_CLIENT_SECRET_FILE.'],
+    ['invalid keyring', { ...configured,OPSDECK_OIDC_CLIENT_SECRET:'private-oidc-secret',OPSDECK_ENCRYPTION_KEYS:invalidKeyring },
+      'Invalid OPSDECK_ENCRYPTION_KEYS. Check the keyring JSON and active key.']
+  ]) {
+    await t.test(name, () => {
+      const { error,status,stderr } = spawnSync(process.execPath,[entry],{ env,encoding:'utf8',timeout:5000 });
+      assert.ifError(error);
+      assert.equal(status,1);
+      assert.equal(stderr.trim(),'OpsDeck startup failed. ' + message);
+    });
+  }
+});
+
 test('versioned vault rejects ciphertext moved to another tenant or connection', () => {
   const context = { workspace_id:randomUUID(), id:randomUUID(), provider:'digitalocean' };
   const row = { ...context, ...initialVault.seal(context,providerToken) };
@@ -24,6 +53,79 @@ test('versioned vault rejects ciphertext moved to another tenant or connection',
   assert.throws(() => initialVault.open({ ...row,workspace_id:randomUUID() }));
   assert.throws(() => initialVault.open({ ...row,id:randomUUID() }));
   assert.throws(() => initialVault.open({ ...row,key_version:'unavailable' }));
+});
+
+test('overview keeps overlapping snapshots separate and labels partial or failed reads', () => {
+  const sample = { id:'first',label:'<Dev>',environment:'development',count:1002,
+    checkedAt:'2026-03-01T10:00:00Z',accessError:'Provider check unavailable',
+    resources:[{id:7,name:'sample',region:'blr1',state:'Running',size:'small'}] };
+  const html = inventoryOverview([sample,{ ...sample,id:'second',label:'Other' }],'viewer');
+  assert.equal(html.split('<h3>development</h3>').length - 1,1);
+  assert.equal(html.split('1 of 1002 rows shown · Partial inventory').length - 1,2);
+  assert.match(html,/&lt;Dev&gt;/);
+  assert.match(html,/Last successful check <time datetime="2026-03-01T10:00:00Z"/);
+  assert.match(html,/Provider check failed: Provider check unavailable/);
+  assert.doesNotMatch(html,/2004|data-act="(?:refresh|access|rotate|remove)"/);
+});
+
+test('overview distinguishes scope from a successfully checked empty provider', () => {
+  assert.match(inventoryOverview([],'owner'),/No DigitalOcean connections configured/);
+  assert.match(inventoryOverview([],'viewer'),/No connections shared with you/);
+  assert.match(inventoryOverview([],'auditor'),/role does not include inventory access/);
+  const html = inventoryOverview([{ id:'empty',label:'Empty',environment:'production',count:0,
+    resources:[],checkedAt:'2026-03-01T10:00:00Z' }],'operator');
+  assert.match(html,/provider returned no Droplets/);
+  assert.match(html,/data-act="refresh"/);
+  assert.doesNotMatch(html,/data-act="access"|No connections shared/);
+});
+
+test('live dashboard counts readable sources and keeps unavailable integrations explicit', () => {
+  const connections = [{ label:'Staging <account>',environment:'staging',count:32,resources:[{}],
+    checkedAt:'2026-03-01T10:00:00Z',accessError:'Provider check unavailable' }];
+  const html = workspaceOverview({role:'owner',connections,sources:[
+    {provider:'postgresql',available:true,canRead:true},
+    {provider:'mongodb',available:true,canRead:false},
+    {provider:'github',available:true,canRead:false}
+  ]});
+  assert.match(html,/Staging &lt;account&gt;/);
+  assert.match(html,/Provider check unavailable/);
+  assert.match(html,/#\/databases[^]*?<strong>1<\/strong><div class="metric-hint">Readable database sources/);
+  assert.match(html,/#\/deployments[^]*?<strong>—<\/strong><div class="metric-hint">Read grant required/);
+  assert.match(html,/Monitoring is not connected/);
+  const missing = workspaceOverview({role:'viewer',connections:[],sources:undefined});
+  assert.match(missing,/No connections shared/);
+  assert.match(missing,/Source list unavailable/);
+  assert.doesNotMatch(missing,/Staging|Snapshot available/);
+});
+
+test('live console resolves its own pages and legacy source links without granting page access', () => {
+  const workspaceId = randomUUID(), sourceId = randomUUID();
+  assert.deepEqual(workspaceRoute(''),{page:'overview'});
+  assert.deepEqual(workspaceRoute('#/deployments'),{page:'deployments'});
+  assert.deepEqual(workspaceRoute('#/sources/'+workspaceId+'/'+sourceId),{workspaceId,sourceId});
+  assert.deepEqual(workspaceRoute('#/infrastructure/'+sourceId),{page:'infrastructure',connectionId:sourceId});
+  for (const hash of ['#/constructor','#/sources/workspace-id','#/databases/foreign','//other.example','#//other.example']) {
+    assert.equal(consoleHash(hash),'');
+    assert.deepEqual(workspaceRoute(hash),{page:'overview'});
+  }
+  assert.equal(canOpen('databases','viewer'),true);
+  assert.equal(canOpen('settings','viewer'),false);
+  assert.equal(canOpen('audit','auditor'),true);
+  assert.equal(canOpen('databases','auditor'),false);
+});
+
+test('demo aliases the live shell and the optional preview loads the fixture app', async () => {
+  const handler = createTeamHandler({origin,store:{},oidc:{},vault:initialVault});
+  const call = path => handler(new Request(origin+path));
+  for (const path of ['/demo','/demo/']) {
+    const response = await call(path);
+    assert.equal(response.status,303);
+    assert.equal(response.headers.get('location'),'/');
+    assert.equal(response.headers.get('cache-control'),'no-store');
+  }
+  assert.match(await (await call('/')).text(),/src="\/team\.js"/);
+  assert.match(await (await call('/preview')).text(),/src="\.\/app\.js"/);
+  assert.match(await (await call('/sw.js')).text(),/OpsDeck is offline/);
 });
 
 test('team HTTP flows enforce membership and resource access against PostgreSQL', { skip:!databaseUrl }, async t => {
@@ -85,12 +187,14 @@ test('team HTTP flows enforce membership and resource access against PostgreSQL'
     }, body:body ? JSON.stringify(body) : undefined }));
   }
   const cookieOf = (response,name) => response.headers.getSetCookie().find(value => value.startsWith(name+'='))?.split(';')[0];
-  async function login(name) {
-    const begin = await call('/auth/login',{ method:'POST' });
-    assert.equal(begin.status,303);
+  async function login(name,returnTo) {
+    const begin = await call('/auth/login',{ method:'POST',body:returnTo?{returnTo}:undefined });
+    assert.equal(begin.status,200);
+    assert.deepEqual(await begin.json(),{location:issuer+'/authorize'});
     const browser = cookieOf(begin,'__Host-opsdeck_login');
     const redirect = '/auth/callback?state=opaque-state&code=' + name;
-    const done = await call(redirect,{ cookie:browser });
+    const target = cookieOf(begin,'__Host-opsdeck_return');
+    const done = await call(redirect,{ cookie:[browser,target].filter(Boolean).join('; ') });
     assert.equal(done.status,303);
     const repeat = await call(redirect,{ cookie:browser });
     assert.equal(repeat.headers.get('location'),'/?signIn=expired');
@@ -101,21 +205,38 @@ test('team HTTP flows enforce membership and resource access against PostgreSQL'
   assert.equal((await call('/team/api/me',{ headers:{'oai-authenticated-user-id':'owner'} })).status,401);
   assert.equal((await call('/auth/login',{method:'POST',source:'https://other.example'})).status,403);
   assert.equal((await login('stranger')).location,'/?signIn=invite');
-  const owner = (await login('owner')).cookie;
+  const signedIn = await login('owner','#/deployments');
+  assert.equal(signedIn.location,'/#/deployments');
+  const owner = signedIn.cookie;
   assert.ok(owner);
   const ownerInfo = await (await call('/team/api/me',{cookie:owner})).json();
   const workspace = ownerInfo.workspaces[0];
   assert.equal(workspace.role,'owner');
   assert.equal(workspace.name,'OpsDeck Test');
-  assert.equal((await call('/',{cookie:owner})).status,200);
-  assert.equal((await call('/demo',{cookie:owner})).status,200);
+  const lastActivity = (await db.query(`UPDATE opsdeck_sessions SET last_seen_at = now() - interval '5 minutes'
+    WHERE user_id=$1 RETURNING last_seen_at`,[ownerInfo.user.id])).rows[0].last_seen_at;
+  const refreshHeader = {'X-OpsDeck-Refresh':'1'};
+  assert.equal((await call('/team/api/me',{cookie:owner,headers:refreshHeader})).status,200);
+  const lastSeen = async () => (await db.query('SELECT last_seen_at FROM opsdeck_sessions WHERE user_id=$1',[ownerInfo.user.id])).rows[0].last_seen_at;
+  assert.deepEqual(await lastSeen(),lastActivity);
+  assert.equal((await call('/team/api/me',{cookie:owner})).status,200);
+  assert.ok(await lastSeen() > lastActivity);
+  const dashboard = await call('/',{cookie:owner});
+  assert.equal(dashboard.status,200);
+  assert.equal(dashboard.headers.get('cache-control'),'no-store');
+  const dashboardHtml = await dashboard.text();
+  assert.match(dashboardHtml,/id="team-sidebar"/);
+  assert.match(dashboardHtml,/src="\/team\.js"/);
+  assert.equal((await call('/team-console.js')).status,200);
   const rootPath = '/team/api/workspaces/' + workspace.id;
 
   for (const [name,role] of [['viewer','viewer'],['operator','operator'],['unverified','admin']]) {
     assert.equal((await call(rootPath+'/invitations',{method:'PUT',cookie:owner,body:{email:name+'@example.com',role}})).status,200);
   }
   assert.equal((await login('unverified')).location,'/?signIn=invite');
-  const viewer = (await login('viewer')).cookie;
+  const viewerLogin = await login('viewer','https://other.example');
+  assert.equal(viewerLogin.location,'/');
+  const viewer = viewerLogin.cookie;
   const operator = (await login('operator')).cookie;
   const viewerId = (await (await call('/team/api/me',{cookie:viewer})).json()).user.id;
   const operatorId = (await (await call('/team/api/me',{cookie:operator})).json()).user.id;
@@ -136,9 +257,15 @@ test('team HTTP flows enforce membership and resource access against PostgreSQL'
   assert.doesNotMatch(JSON.stringify(before),/fictional-staging/);
 
   assert.deepEqual((await (await call(rootPath+'/connections',{cookie:viewer})).json()).connections,[]);
+  const search = rootPath+'/search?q=staging-droplet';
+  assert.deepEqual(await (await call(search,{cookie:viewer})).json(),{hits:[]});
   assert.equal((await call(path+'/access/'+viewerId,{method:'PUT',cookie:owner})).status,200);
   assert.equal((await call(path+'/access/'+operatorId,{method:'PUT',cookie:owner})).status,200);
   assert.equal((await (await call(rootPath+'/connections',{cookie:viewer})).json()).connections[0].id,info.id);
+  const match = await (await call(search+'&environment=staging',{cookie:viewer})).json();
+  assert.deepEqual(match.hits,[{label:'staging-droplet',detail:'Droplet 12 · staging · Sandbox',href:'#/infrastructure/'+info.id}]);
+  assert.deepEqual(await (await call(search+'&environment=production',{cookie:viewer})).json(),{hits:[]});
+  assert.equal((await call(search+'&environment=unsupported',{cookie:viewer})).status,400);
   assert.equal((await call(path+'/refresh',{method:'POST',cookie:viewer})).status,403);
   assert.equal((await call(path+'/refresh',{method:'POST',cookie:operator})).status,200);
   assert.equal((await call(path+'/refresh',{method:'POST',cookie:owner})).status,200);
@@ -183,8 +310,10 @@ test('team HTTP flows enforce membership and resource access against PostgreSQL'
   assert.equal((await call(rootPath+'/members/'+viewerId,{method:'PATCH',cookie:owner,body:{role:null}})).status,400);
   assert.equal((await call(rootPath+'/members/'+viewerId,{method:'DELETE',cookie:owner})).status,200);
   assert.equal((await call(rootPath+'/connections',{cookie:viewer})).status,404);
+  assert.equal((await call(search,{cookie:viewer})).status,404);
   assert.equal((await call('/auth/logout',{method:'POST',cookie:owner})).status,303);
   assert.equal((await call('/team/api/me',{cookie:owner})).status,401);
+  assert.equal((await call(search,{cookie:owner})).status,401);
 });
 
 

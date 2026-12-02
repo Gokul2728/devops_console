@@ -1,12 +1,16 @@
-.team-header { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; background:var(--bar); padding:12px max(18px,calc((100vw - 1180px) / 2)); border-bottom:1px solid var(--line); }
-.team-brand { display:inline-flex; gap:9px; align-items:center; font-weight:750; font-size:1.15rem; }
-.team-header form { display:inline; }
-#team-main { width:min(100%,1180px); margin:auto; padding:24px 18px 64px; }
+#application.team-app:not(.has-workspace) { grid-template-columns:minmax(0,1fr); }
+.team-app .workspace { overflow-wrap:anywhere; }
+.team-topbar .toolbar { flex-wrap:wrap; justify-content:flex-end; }
+.team-app.has-workspace .team-header-brand { display:none; }
+#workspace-select { max-width:min(240px,60vw); }
+#team-scope .select { min-width:0; }
+.team-mobile-more { display:grid; justify-items:center; align-content:center; gap:3px; min-height:49px; padding:0 4px; border:0;
+  border-radius:7px; background:transparent; color:var(--muted); font-size:.72rem; }
+#team-main { width:min(100%,1600px); margin:auto; padding:30px 32px 56px; }
 .team-login { margin:5vh auto 0; width:min(100%,440px); padding:25px; }
 .team-login p { margin-block:10px; color:var(--muted); }
 .team-login h1 { margin:0; font-size:1.5rem; }
-.team-page-head { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:12px; margin-bottom:18px; }
-.team-page-head p, .team-section p { color:var(--muted); }
+.team-section p { color:var(--muted); }
 .team-section { margin-bottom:18px; }
 .team-section h2 { font-size:1.1rem; }
 .team-section-body { padding:0 15px 15px; }
@@ -18,14 +22,62 @@
 .team-form { display:grid; gap:12px; }
 .team-form .team-control input, .team-form .team-control select { width:100%; }
 .team-dialog-body { padding:14px 16px 16px; }
-.team-feedback { color:var(--red); min-height:1.4em; }
+.team-feedback:not(:empty) { color:var(--green); margin-block:8px 16px; }
+.team-feedback.team-error, .team-feedback[role="alert"] { color:var(--red); }
+.team-inventory-head, .team-connection header, .team-connection footer { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 16px; }
+.team-inventory h2 { font-size:1.125rem; font-weight:600; }
+.team-environment { margin-top:20px; }
+.team-environment h3 { margin:0 0 8px; font-size:.875rem; font-weight:550; color:var(--muted); text-transform:capitalize; }
+.team-connection { padding:16px; margin-bottom:12px; overflow-wrap:anywhere; box-shadow:none; }
+.team-connection h4 { margin:0; font-size:1.125rem; font-weight:600; }
+.team-source, .team-coverage, .team-connection small { font-size:.875rem; color:var(--muted); }
+.team-connection { font-variant-numeric:tabular-nums; }
+.team-count { white-space:nowrap; }
+.team-count strong { font-size:1.75rem; font-weight:550; }
+.team-coverage, .team-warning { margin-top:16px; }
+.team-warning { border-left:3px solid var(--amber); padding-left:12px; color:var(--amber); }
+.team-empty { padding:16px; margin-block:12px; }
+.team-connection .team-empty { padding:0; }
+.team-connection footer { margin-top:12px; }
+.team-connection .team-actions { margin:0; }
 .team-members { display:grid; gap:8px; margin-block:10px; }
 .team-member { display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; align-items:center; border-bottom:1px solid var(--line); padding-bottom:8px; overflow-wrap:anywhere; }
 .team-table { overflow-x:auto; }
 .team-table table { width:100%; border-collapse:collapse; text-align:left; font-size:.9rem; }
 .team-table td, .team-table th { padding:7px 8px; border-bottom:1px solid var(--line); }
 .team-table th { color:var(--muted); }
-@media (max-width:550px) {
-  #team-main { padding-inline:12px; }
-  .team-header { padding-inline:12px; }
+@media (max-width:910px) {
+  #team-main { padding-inline:16px; }
+  .team-app .metrics { grid-template-columns:repeat(2,minmax(0,1fr)); }
 }
+@media (max-width:680px) {
+  #application.team-app:not(.has-workspace) { padding-bottom:0; }
+  #team-main { padding:20px 12px 40px; }
+  .team-app.has-workspace .team-header-brand { display:inline-flex; }
+  .team-topbar { display:grid; grid-template-columns:minmax(0,1fr) auto; }
+  .team-topbar .toolbar { display:contents; }
+  #account { grid-area:1 / 2; }
+  #team-scope { grid-column:1 / -1; flex-wrap:nowrap; }
+  #team-scope .select { flex:1; }
+  #team-scope .select select { max-width:100%; width:100%; }
+  #team-scope .search-btn { order:0; }
+  #team-mobile-nav { display:flex; }
+  #team-mobile-nav > * { flex:1; }
+}
+#team-sources { padding:16px; overflow-wrap:anywhere; }
+#team-sources > .team-controls { margin-top:12px; }
+#team-sources h3, #team-sources h4 { margin:12px 0 8px; }
+#team-sources .team-form, #team-sources [data-grant] { margin:12px 0; }
+.source-toolbar { display:flex; flex-wrap:wrap; align-items:baseline; gap:8px 16px; margin-top:12px; }
+.source-toolbar span { color:var(--muted); font-size:.875rem; }
+.source-code, #team-sources textarea { overflow:auto; max-width:100%; max-height:24rem; font: .9rem/1.5 var(--mono); }
+#team-sources textarea { padding:8px; color:var(--text); background:var(--page); border:1px solid var(--line); }
+.source-run { padding:12px; margin-block:8px; overflow-wrap:anywhere; }
+.source-run a { text-decoration:underline; }
+.source-children { padding-inline-start:16px; border-inline-start:1px solid var(--line); overflow-wrap:anywhere; }
+.source-sql { position:relative; display:grid; }
+.source-sql pre, #team-sources .source-sql textarea { margin:0; border:1px solid transparent; padding:8px; font:.9rem/1.5 var(--mono); white-space:pre-wrap; overflow-wrap:anywhere; }
+.source-sql pre { position:absolute; inset:0; overflow:hidden; background:var(--page); color:var(--text); pointer-events:none; }
+.source-sql pre b { color:var(--accent); font-weight:normal; }
+#team-sources .source-sql textarea { position:relative; min-height:6rem; resize:vertical; border-color:var(--line); background:transparent; color:transparent; caret-color:var(--text); }
+@media (forced-colors:active) { .source-sql pre { display:none; } #team-sources .source-sql textarea { color:CanvasText; } }

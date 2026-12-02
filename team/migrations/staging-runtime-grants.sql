@@ -5,3 +5,4 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON
 GRANT SELECT, INSERT, DELETE ON opsdeck_login_requests, opsdeck_connection_grants TO opsdeck_runtime;
 GRANT SELECT, INSERT ON opsdeck_audit_events TO opsdeck_runtime;
 GRANT USAGE ON SEQUENCE opsdeck_audit_events_id_seq TO opsdeck_runtime;
+GRANT SELECT, INSERT, UPDATE, DELETE ON opsdeck_read_slots TO opsdeck_runtime;

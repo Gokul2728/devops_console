@@ -1,26 +1,50 @@
 import { createServer } from 'node:http';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { appOrigin, openDatabase, openVault, setting } from './runtime.mjs';
+import { appOrigin, ConfigurationError, openDatabase, openVault, setting } from './runtime.mjs';
 import { connectIdentity } from './oidc.mjs';
 import { createStore } from './store.mjs';
 import { createTeamHandler } from './http.mjs';
+import pg from 'pg';
+import { loadTargetRegistry } from './target-registry.mjs';
+
+async function startupCheck(message, check) {
+  try {
+    return await check();
+  } catch (error) {
+    if (error instanceof ConfigurationError) throw error;
+    throw new ConfigurationError(message);
+  }
+}
 
 async function start() {
   const { origin, secure } = appOrigin();
-  const pool = await openDatabase();
+  const pool = await startupCheck('Check OPSDECK_DATABASE_URL and its password configuration.',openDatabase);
   pool.on('error', () => process.stderr.write('OpsDeck lost an idle database connection.\n'));
   const store = createStore(pool);
-  if (!await store.ready()) throw new Error('Run the team database migration.');
   const authMethod = process.env.OPSDECK_OIDC_CLIENT_AUTH || 'client_secret_basic';
-  if (!['client_secret_basic','client_secret_post'].includes(authMethod)) throw new Error('Unsupported OIDC client auth method.');
-  const oidc = await connectIdentity({
+  if (!['client_secret_basic','client_secret_post'].includes(authMethod)) {
+    throw new ConfigurationError('Unsupported OPSDECK_OIDC_CLIENT_AUTH.');
+  }
+  const identity = {
     issuer:await setting('OPSDECK_OIDC_ISSUER'), clientId:await setting('OPSDECK_OIDC_CLIENT_ID'),
     clientSecret:await setting('OPSDECK_OIDC_CLIENT_SECRET'), callback:origin + '/auth/callback', authMethod
-  });
+  };
   const bootstrapSubject = await setting('OPSDECK_BOOTSTRAP_SUBJECT',false);
+  const vault = await startupCheck('Invalid OPSDECK_ENCRYPTION_KEYS. Check the keyring JSON and active key.',openVault);
+  const registry = await startupCheck('Check OPSDECK_TARGET_REGISTRY and its mounted files.',async () =>
+    loadTargetRegistry(await setting('OPSDECK_TARGET_REGISTRY',false),new pg.Client(pool.options).connectionParameters));
+  const ready = await startupCheck(
+    'PostgreSQL readiness check failed. Check database connectivity, credentials, permissions, and migration.',
+    () => store.ready()
+  );
+  if (!ready) throw new ConfigurationError('Run the team database migration.');
+  const oidc = await startupCheck(
+    'OIDC discovery failed. Check OPSDECK_OIDC_ISSUER and HTTPS connectivity from the container.',
+    () => connectIdentity(identity)
+  );
   const handler = createTeamHandler({
-    origin,secure,bootstrapSubject,oidc,store,vault:await openVault(),
+    origin,secure,bootstrapSubject,oidc,store,vault,registry,
     onError:() => process.stderr.write('An OpsDeck team request failed.\n')
   });
   const server = createServer({ requestTimeout:30000,headersTimeout:10000 },async (incoming,outgoing) => {
@@ -32,7 +56,9 @@ async function start() {
       const url = new URL(origin + incoming.url);
       const method = incoming.method || 'GET';
       const body = ['GET','HEAD'].includes(method) ? undefined : Readable.toWeb(incoming);
-      const request = new Request(url,{ method,headers:incoming.headers,body,duplex:body ? 'half' : undefined });
+      const controller = new AbortController();
+      outgoing.once('close',() => { if (!outgoing.writableFinished) controller.abort(); });
+      const request = new Request(url,{ method,headers:incoming.headers,body,duplex:body ? 'half' : undefined,signal:controller.signal });
       const result = await handler(request);
       for (const [name,value] of result.headers) {
         if (name !== 'set-cookie') outgoing.setHeader(name,value);
@@ -53,7 +79,8 @@ async function start() {
   for (const signal of ['SIGINT','SIGTERM']) process.once(signal,() => server.close(() => { void pool.end(); }));
 }
 
-start().catch(() => {
-  process.stderr.write('OpsDeck startup failed. Check the database migration, server settings, and OIDC configuration.\n');
+start().catch(error => {
+  const diagnostic = error instanceof ConfigurationError ? error.message : 'Unexpected server initialization error.';
+  process.stderr.write('OpsDeck startup failed. ' + diagnostic + '\n');
   process.exit(1);
 });

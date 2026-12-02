@@ -23,6 +23,7 @@ export async function transaction(pool, job) {
 
 export async function migrate(pool, workspaceName, { stagingGrants = false } = {}) {
   const migration = await readFile(new URL('./migrations/001_team.sql', import.meta.url), 'utf8');
+  const sources = await readFile(new URL('./migrations/002_team_sources.sql', import.meta.url), 'utf8');
   const grants = stagingGrants
     ? await readFile(new URL('./migrations/staging-runtime-grants.sql', import.meta.url), 'utf8')
     : null;
@@ -33,6 +34,10 @@ export async function migrate(pool, workspaceName, { stagingGrants = false } = {
     if (!applied.rowCount) {
       await db.query(migration);
       await db.query('INSERT INTO opsdeck_team_migrations VALUES (1)');
+    }
+    if (!(await db.query('SELECT version FROM opsdeck_team_migrations WHERE version = 2')).rowCount) {
+      await db.query(sources);
+      await db.query('INSERT INTO opsdeck_team_migrations VALUES (2)');
     }
     await db.query(
       "INSERT INTO opsdeck_workspaces (id, slug, name) VALUES ($1, 'primary', $2) ON CONFLICT (slug) DO NOTHING",
@@ -61,7 +66,7 @@ export function createStore(pool) {
   return {
     async ready() {
       const result = await pool.query({
-        text:'SELECT version FROM opsdeck_team_migrations WHERE version = 1', query_timeout:2000
+        text:'SELECT version FROM opsdeck_team_migrations WHERE version = 2', query_timeout:2000
       });
       return result.rowCount === 1;
     },
@@ -110,10 +115,12 @@ export function createStore(pool) {
       await pool.query("INSERT INTO opsdeck_sessions (token_hash,user_id,expires_at) VALUES ($1,$2,now() + interval '8 hours')", [hash,user]);
       await pool.query("DELETE FROM opsdeck_sessions WHERE expires_at <= now() OR last_seen_at < now() - interval '30 minutes'");
     },
-    session(hash) {
-      return read(`UPDATE opsdeck_sessions s SET last_seen_at = now() FROM opsdeck_users u
-        WHERE s.token_hash = $1 AND s.user_id = u.id AND s.expires_at > now()
-          AND s.last_seen_at >= now() - interval '30 minutes' RETURNING u.id, u.email`, [hash]);
+    session(hash, touch = true) {
+      const current = `s.token_hash = $1 AND s.user_id = u.id AND s.expires_at > now()
+        AND s.last_seen_at >= now() - interval '30 minutes'`;
+      return read(touch ? `UPDATE opsdeck_sessions s SET last_seen_at = now() FROM opsdeck_users u
+        WHERE ${current} RETURNING u.id, u.email` :
+        `SELECT u.id,u.email FROM opsdeck_sessions s,opsdeck_users u WHERE ${current}`,[hash]);
     },
     clearSession(hash) { return pool.query('DELETE FROM opsdeck_sessions WHERE token_hash = $1', [hash]); },
     async workspaces(user) {
@@ -129,6 +136,28 @@ export function createStore(pool) {
         return action(db, row.role);
       });
     },
+    sourceReadFailure(workspace, actor, action, id, revision, details) {
+      return transaction(pool,async db => {
+        if ([424,429,502,503,504].includes(details.status)) {
+          await db.query(`UPDATE opsdeck_connections SET access_error='Last provider read failed'
+            WHERE workspace_id=$1 AND id=$2 AND revision=$3`,[workspace,id,revision]);
+        }
+        await audit(db,workspace,actor,action,id,'failure',details);
+      });
+    },
+    async claimReadSlot(workspace,target,holder,ms) {
+      for (const slot of [1,2]) {
+        const acquired = await pool.query(`INSERT INTO opsdeck_read_slots (workspace_id,target_id,slot,holder,expires_at)
+          VALUES ($1,$2,$3,$4,clock_timestamp()+($5::int * interval '1 millisecond'))
+          ON CONFLICT (workspace_id,target_id,slot) DO UPDATE SET holder=EXCLUDED.holder,expires_at=EXCLUDED.expires_at
+          WHERE opsdeck_read_slots.expires_at <= clock_timestamp() RETURNING slot`,[workspace,target,slot,holder,ms+1000]);
+        if (acquired.rowCount) return true;
+      }
+      return false;
+    },
+    releaseReadSlot(workspace,target,holder) {
+      return pool.query('DELETE FROM opsdeck_read_slots WHERE workspace_id=$1 AND target_id=$2 AND holder=$3',[workspace,target,holder]);
+    },
     async connections(db, workspace, user, role) {
       return (await db.query(`SELECT ${projection} FROM opsdeck_connections c
         WHERE c.workspace_id = $1 AND c.provider = $2 AND ${visible} ORDER BY c.label`,
@@ -136,15 +165,15 @@ export function createStore(pool) {
     },
     connection(db, workspace, id, user, role, lock = '') {
       return first(db, `SELECT c.* FROM opsdeck_connections c
-        WHERE c.workspace_id = $1 AND c.id = $2 AND ${visible}${lock === 'write' ? ' FOR UPDATE OF c' : ''}`,
+        WHERE c.workspace_id = $1 AND c.id = $2 AND c.provider = 'digitalocean' AND ${visible}${lock === 'write' ? ' FOR UPDATE OF c' : ''}`,
       [workspace,id,providerAdmins.includes(role),user]).then(row => requireRow(row, 'Connection not found.'));
     }
   };
 }
 
-export async function audit(db, workspace, actor, action, object = null, outcome = 'success') {
-  await db.query('INSERT INTO opsdeck_audit_events (workspace_id,actor_id,action,object_id,outcome) VALUES ($1,$2,$3,$4,$5)',
-    [workspace, actor, action, object, outcome]);
+export async function audit(db, workspace, actor, action, object = null, outcome = 'success', details = {}) {
+  await db.query('INSERT INTO opsdeck_audit_events (workspace_id,actor_id,action,object_id,outcome,details) VALUES ($1,$2,$3,$4,$5,$6)',
+    [workspace, actor, action, object, outcome, details]);
 }
 
 export async function rekey(pool, vault) {

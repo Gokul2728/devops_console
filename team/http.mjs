@@ -2,13 +2,17 @@ import { createHash, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { listDroplets as providerInventory } from '../server/digitalocean.mjs';
 import { connectionActions } from './connections.mjs';
+import { sourceActions } from './sources.mjs';
 import { memberActions, verifiedEmail } from './members.mjs';
 import { TeamError } from './errors.mjs';
+import { consoleHash, inEnvironment } from '../public/team-routes.js';
+import { environmentNames } from '../public/console-ui.js';
 
 const uuid = '[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}';
 const routePattern = new RegExp('^/team/api/workspaces/(' + uuid + ')(/.*)$');
 const connectionPattern = new RegExp('^/connections/(' + uuid + ')(?:/(refresh|access)(?:/(' + uuid + '))?)?$');
 const memberPattern = new RegExp('^/members/(' + uuid + ')$');
+const sourcePattern = new RegExp('^/sources/(' + uuid + ')(?:/(metadata|query|history|jobs|access)(?:/(' + uuid + '))?)?$');
 const hash = token => createHash('sha256').update(token).digest('hex');
 const newToken = () => randomBytes(32).toString('base64url');
 const securityHeaders = {
@@ -19,15 +23,22 @@ const securityHeaders = {
 };
 const assets = {
   '/': ['team.html','text/html; charset=utf-8'],
-  '/demo': ['index.html','text/html; charset=utf-8'],
+  '/preview': ['index.html','text/html; charset=utf-8'],
   '/styles.css': ['styles.css','text/css; charset=utf-8'],
   '/team.css': ['team.css','text/css; charset=utf-8'],
   '/team.js': ['team.js','text/javascript; charset=utf-8'],
+  '/team-console.js': ['team-console.js','text/javascript; charset=utf-8'],
+  '/console-ui.js': ['console-ui.js','text/javascript; charset=utf-8'],
+  '/team-routes.js': ['team-routes.js','text/javascript; charset=utf-8'],
+  '/team-inventory.js': ['team-inventory.js','text/javascript; charset=utf-8'],
+  '/team-sources.js': ['team-sources.js','text/javascript; charset=utf-8'],
   '/app.js': ['app.js','text/javascript; charset=utf-8'],
   '/connected.js': ['connected.js','text/javascript; charset=utf-8'],
   '/demo.js': ['demo.js','text/javascript; charset=utf-8'],
   '/icons.js': ['icons.js','text/javascript; charset=utf-8'],
   '/rehearsal.js': ['rehearsal.js','text/javascript; charset=utf-8'],
+  '/manifest.webmanifest': ['manifest.webmanifest','application/manifest+json'],
+  '/sw.js': ['team-service-worker.js','text/javascript; charset=utf-8'],
   '/icon.svg': ['icon.svg','image/svg+xml'],
   '/icon-192.png': ['icon-192.png','image/png'],
   '/icon-512.png': ['icon-512.png','image/png']
@@ -38,9 +49,12 @@ function redirect(path, cookies = []) {
   for (const cookie of cookies) headers.append('Set-Cookie',cookie);
   return new Response(null,{ status:303, headers });
 }
-function tokenCookie(request, name) {
+function cookieValue(request, name) {
   const prefix = name + '=';
-  const value = (request.headers.get('cookie') || '').split(';').map(s => s.trim()).find(s => s.startsWith(prefix))?.slice(prefix.length);
+  return (request.headers.get('cookie') || '').split(';').map(s => s.trim()).find(s => s.startsWith(prefix))?.slice(prefix.length);
+}
+function tokenCookie(request, name) {
+  const value = cookieValue(request,name);
   return /^[A-Za-z0-9_-]{43}$/.test(value || '') ? value : null;
 }
 async function readJson(request) {
@@ -71,17 +85,20 @@ async function readJson(request) {
 function method(request, ...allowed) {
   if (!allowed.includes(request.method)) throw new TeamError(405,'This method is unavailable.');
 }
-export function createTeamHandler({ origin, secure = true, bootstrapSubject, store, oidc, vault, listDroplets = providerInventory,
+export function createTeamHandler({ origin, secure = true, bootstrapSubject, store, oidc, vault, registry, sourceAdapters, listDroplets = providerInventory,
   onError = () => {} }) {
   const connection = connectionActions(store,vault,listDroplets);
   const members = memberActions(store);
+  const sources = sourceActions(store,vault,registry,sourceAdapters);
   const sessionName = (secure ? '__Host-' : '') + 'opsdeck_session';
   const loginName = (secure ? '__Host-' : '') + 'opsdeck_login';
+  const returnName = (secure ? '__Host-' : '') + 'opsdeck_return';
   const cookie = (name, value, max) => name + '=' + value + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=' + max + (secure ? '; Secure' : '');
 
   async function authenticate(request) {
     const value = tokenCookie(request,sessionName);
-    const user = value && await store.session(hash(value));
+    const background = request.method === 'GET' && request.headers.get('x-opsdeck-refresh') === '1';
+    const user = value && await store.session(hash(value),!background);
     if (!user) throw new TeamError(401,'Sign in to continue.');
     return user;
   }
@@ -92,31 +109,39 @@ export function createTeamHandler({ origin, secure = true, bootstrapSubject, sto
     if (url.pathname === '/auth/login') {
       method(request,'POST');
       checkOrigin(request);
+      const target = request.body ? consoleHash((await readJson(request)).returnTo) : '';
       const attempt = newToken();
       const { location, ...checks } = await oidc.start();
       await store.saveLogin(hash(attempt),checks);
-      return redirect(location,[cookie(loginName,attempt,600)]);
+      const response = json({ location },200,{ 'Set-Cookie':cookie(loginName,attempt,600) });
+      const destination = target ? attempt + '.' + Buffer.from(target).toString('base64url') : '';
+      response.headers.append('Set-Cookie',cookie(returnName,destination,destination ? 600 : 0));
+      return response;
     }
     if (url.pathname === '/auth/callback') {
       method(request,'GET');
       const attempt = tokenCookie(request,loginName);
-      const expired = cookie(loginName,'',0);
+      const expired = [cookie(loginName,'',0),cookie(returnName,'',0)];
+      const value = cookieValue(request,returnName);
+      const prefix = attempt + '.';
+      const target = attempt && value?.startsWith(prefix) && value.length < 255 ?
+        consoleHash(Buffer.from(value.slice(prefix.length),'base64url').toString('utf8')) : '';
       const checks = attempt && await store.takeLogin(hash(attempt));
-      if (!checks) return redirect('/?signIn=expired',[expired]);
+      if (!checks) return redirect('/?signIn=expired'+target,expired);
       let identity;
       try { identity = await oidc.complete(url,checks); }
-      catch { return redirect('/?signIn=failed',[expired]); }
+      catch { return redirect('/?signIn=failed'+target,expired); }
       const current = tokenCookie(request,sessionName);
       let user;
       try { user = await store.login({ ...identity, email:verifiedEmail(identity.email) },bootstrapSubject); }
       catch (error) {
-        if (error instanceof TeamError && error.status === 403) return redirect('/?signIn=invite',[expired]);
+        if (error instanceof TeamError && error.status === 403) return redirect('/?signIn=invite'+target,expired);
         throw error;
       }
       if (current) await store.clearSession(hash(current));
       const session = newToken();
       await store.saveSession(hash(session),user);
-      return redirect('/',[expired,cookie(sessionName,session,28800)]);
+      return redirect('/'+target,[...expired,cookie(sessionName,session,28800)]);
     }
     if (url.pathname === '/auth/logout') {
       method(request,'POST');
@@ -127,8 +152,60 @@ export function createTeamHandler({ origin, secure = true, bootstrapSubject, sto
     }
     throw new TeamError(404,'Resource not found.');
   }
-  async function workspaceRequest(request, user, workspace, path) {
+  async function workspaceRequest(request, user, workspace, path, params) {
     const actor = user.id;
+    if (path === '/search') {
+      method(request,'GET');
+      const query = (params.get('q') ?? '').trim().toLowerCase();
+      const environment = params.get('environment') ?? 'all';
+      if (query.length < 2 || query.length > 80 || !Object.hasOwn(environmentNames,environment)) {
+        throw new TeamError(400,'Search with 2–80 characters and a valid environment.');
+      }
+      const [connections, catalog] = await Promise.all([connection.list(actor,workspace),sources.list({actor,workspace})]);
+      const hits = [];
+      const add = (label,detail,href) => {
+        if (hits.length < 20 && (String(label)+' '+detail).toLowerCase().includes(query)) hits.push({label,detail,href});
+      };
+      for (const item of catalog.sources.filter(source => inEnvironment(source,environment))) {
+        add(item.label,item.provider+' · '+item.environment,'#/sources/'+workspace+'/'+item.id);
+      }
+      for (const item of connections.filter(row => inEnvironment(row,environment))) {
+        const href = '#/infrastructure/'+item.id;
+        add(item.label,'DigitalOcean connection · '+item.environment,href);
+        for (const droplet of item.resources) {
+          add(droplet.name,'Droplet '+droplet.id+' · '+item.environment+' · '+item.label,href);
+        }
+      }
+      return json({ hits });
+    }
+    if (path === '/sources' || path.startsWith('/sources/')) {
+      const ctx = {actor,workspace,signal:request.signal,reauthenticate:() => authenticate(request)};
+      if (path === '/sources') {
+        method(request,'GET','POST');
+        return request.method === 'GET' ? json(await sources.list(ctx)) : json(await sources.create(ctx,await readJson(request)),201);
+      }
+      if (path === '/sources/test') {
+        method(request,'POST');
+        return json(await sources.test(ctx,await readJson(request)));
+      }
+      const match = path.match(sourcePattern);
+      if (!match) throw new TeamError(404,'Source route not found.');
+      const [,id,action,member] = match;
+      if (!action) {
+        method(request,'PUT','DELETE');
+        if (request.method === 'PUT') return json(await sources.rotate(ctx,id,await readJson(request)));
+        await sources.remove(ctx,id);
+      } else if (action === 'access') {
+        if (!member) { method(request,'GET'); return json(await sources.access(ctx,id)); }
+        method(request,'PUT','DELETE');
+        await sources.grant(ctx,id,member,request.method === 'DELETE' ? 'none' : (await readJson(request)).level);
+      } else {
+        if (member) throw new TeamError(404,'Source route not found.');
+        method(request,'POST');
+        return json(await sources.read(ctx,id,action,await readJson(request)));
+      }
+      return json({ok:true});
+    }
     if (path === '/connections') {
       method(request,'GET','POST');
       return request.method === 'GET' ? json({ connections:await connection.list(actor,workspace) }) :
@@ -174,6 +251,7 @@ export function createTeamHandler({ origin, secure = true, bootstrapSubject, sto
       const next = request.method === 'PATCH' ? (await readJson(request)).role : null;
       if (request.method === 'PATCH' && typeof next !== 'string') throw new TeamError(400,'Choose a valid role.');
       await members.change(actor,workspace,person[1],next);
+      sources.cancelMember(workspace,person[1]);
       return json({ ok:true });
     }
     if (path === '/audit') {
@@ -191,6 +269,10 @@ export function createTeamHandler({ origin, secure = true, bootstrapSubject, sto
         return json({ status:ready ? 'ready' : 'unavailable' },ready ? 200 : 503);
       }
       if (url.pathname.startsWith('/auth/')) return await auth(request,url);
+      if (url.pathname === '/demo' || url.pathname === '/demo/' || url.pathname === '/preview/') {
+        method(request,'GET','HEAD');
+        return redirect(url.pathname === '/preview/' ? '/preview' : '/');
+      }
       if (url.pathname.startsWith('/team/api/')) {
         if (request.method !== 'GET') checkOrigin(request);
         const user = await authenticate(request);
@@ -200,7 +282,7 @@ export function createTeamHandler({ origin, secure = true, bootstrapSubject, sto
         }
         const match = url.pathname.match(routePattern);
         if (!match) throw new TeamError(404,'Resource not found.');
-        return await workspaceRequest(request,user,match[1],match[2]);
+        return await workspaceRequest(request,user,match[1],match[2],url.searchParams);
       }
       if (!Object.hasOwn(assets,url.pathname)) throw new TeamError(404,'Resource not found.');
       method(request,'GET','HEAD');

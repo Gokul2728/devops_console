@@ -1,4 +1,5 @@
 import { icon } from './icons.js';
+import { environmentNames, escape, href, metricTile, nav, org, panelHeading, select, widgetNames } from './console-ui.js';
 import {
   initial, sources, defaultQuery, readSample, scoped, quickAction,
   submitOperation, finishOperation, decideOperation
@@ -6,14 +7,9 @@ import {
 import { createRehearsals, restoreStep, maintenanceStep, restoreSource, restoreTarget, recoveryPoints } from './rehearsal.js';
 import { createConnected } from './connected.js';
 
-const storeKey = 'opsdeck.workspace.v1';
-const nav = [
-  ['overview', 'Overview', 'grid'], ['infrastructure', 'Infrastructure', 'server'],
-  ['databases', 'Databases', 'database'], ['deployments', 'Deployments', 'rocket'],
-  ['storage', 'Storage', 'storage'], ['monitoring', 'Monitoring', 'pulse'],
-  ['alerts', 'Alerts', 'bell'], ['operations', 'Operations', 'list'],
-  ['audit', 'Audit log', 'shield'], ['settings', 'Settings', 'gear']
-];
+const samplePreview = location.pathname === '/preview';
+const storeKey = samplePreview ? 'opsdeck.preview.v1' : 'opsdeck.workspace.v1';
+if (samplePreview) document.title = 'OpsDeck · Sample preview';
 const resourceRoutes = {
   infrastructure: ['compute', 'Infrastructure', 'EC2 instances and DigitalOcean Droplets'],
   databases: ['database', 'Databases', 'PostgreSQL and MongoDB connections'],
@@ -22,8 +18,6 @@ const resourceRoutes = {
 };
 const typeRoutes = { compute: 'infrastructure', database: 'databases', app: 'deployments', storage: 'storage' };
 const themes = ['dark', 'light', 'system'];
-const environmentNames = { all: 'All environments', production: 'Production', staging: 'Staging', development: 'Development' };
-const widgetNames = { health: 'Service health', operations: 'Recent operations', inventory: 'Resource inventory' };
 const $ = selector => document.querySelector(selector);
 const cleanState = () => ({ ...structuredClone(initial), favorites: [], audit: [], rehearsals: createRehearsals() });
 const session = { selectedSource: new Map(), editors: new Map(), operationsFilter: 'all', provider: 'all', connections: Object.create(null), rehearsalActor: 'operator' };
@@ -47,16 +41,10 @@ function loadState() {
 function persist() {
   try { localStorage.setItem(storeKey, JSON.stringify(state)); } catch { /* Storage can be disabled by the browser. */ }
 }
-function escape(value) {
-  return String(value ?? '').replace(/[&<>"']/g, mark => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-  }[mark]));
-}
 function route() {
   const [page, id] = location.hash.replace(/^#\//, '').split('/');
-  return { page: page === 'connected' || nav.some(item => item[0] === page) ? page : 'overview', id };
+  return { page: (!samplePreview && page === 'connected') || nav.some(item => item[0] === page) ? page : 'overview', id };
 }
-function href(page, id) { return '#/' + page + (id ? '/' + encodeURIComponent(id) : ''); }
 function go(page, id) { location.hash = href(page, id); }
 function action(name, label, glyph, options = {}) {
   const { style = '', value = '', disabled = false, title = label } = options;
@@ -83,17 +71,8 @@ function pill(status) {
 }
 function envName(env) { return environmentNames[env] || env; }
 function envTag(env) { return '<span class="env ' + escape(env) + '">' + escape(envName(env)) + '</span>'; }
-function org() {
-  return '<div class="brand"><span class="mark">' + icon('layers', 24) + '</span><div><strong>OpsDeck</strong><small>OPERATIONS CONSOLE</small></div></div>';
-}
-function select(id, label, options, selected) {
-  return '<label class="select">' + (id === 'env-select' ? icon('layers', 16) : '') +
-    '<select id="' + id + '" aria-label="' + escape(label) + '">' +
-    options.map(([value, text]) => '<option value="' + escape(value) + '"' + (selected === value ? ' selected' : '') +
-      '>' + escape(text) + '</option>').join('') + '</select>' + icon('chevron', 15) + '</label>';
-}
 function workspaceSwitch(live) {
-  if (location.pathname === '/demo') return '<a class="btn" href="/">Team workspace</a>';
+  if (samplePreview) return '<a class="btn" href="/">Open live workspace</a>';
   return '<div class="mode-switch" aria-label="Workspace mode">' +
     [['overview','Demo',!live], ['connected','Connected',live]].map(([path, label, selected]) =>
       '<a class="' + (selected ? 'active' : '') + '" href="' + href(path) + '"' +
@@ -108,7 +87,7 @@ function chrome(page) {
     (slug === 'alerts' && alerts ? '<b class="nav-count">' + alerts + '</b>' : '') + '</a>').join('');
   $('#sidebar').innerHTML = '<a class="brand-link" href="' + href('overview') + '">' + org() + '</a>' +
     '<div class="workspace"><span class="work-icon">' + (live ? 'C' : 'D') +
-    '</span><div><strong>DevOps Workspace</strong><small>' + (live ? 'Connected workspace' : 'Demo workspace') + '</small></div></div>' +
+    '</span><div><strong>DevOps Workspace</strong><small>' + (live ? 'Connected workspace' : samplePreview ? 'Sample preview' : 'Demo workspace') + '</small></div></div>' +
     (live ? '<div class="nav-group"><div class="nav-label">WORKSPACE</div><a class="nav-link selected" aria-current="page" href="' +
       href('connected') + '">' + icon('cloud', 18) + '<span>Cloud inventory</span></a></div>' :
     '<div class="nav-group"><div class="nav-label">WORKSPACE</div>' + menu(0, 6) + '</div>' +
@@ -123,6 +102,7 @@ function chrome(page) {
     select('env-select', 'Environment', Object.entries(environmentNames), state.environment) +
     '<a class="icon-btn top-alert" href="' + href('alerts') + '" aria-label="Alerts">' + icon('bell') +
     (alerts ? '<i></i>' : '') + '</a><a class="avatar" href="' + href('settings') + '" aria-label="Workspace settings">OP</a>') + '</div></div>' +
+    (samplePreview ? '<div class="offline-banner">Sample data · Preview only</div>' : '') +
     (navigator.onLine ? '' : '<div class="offline-banner">You’re offline. Operational changes are paused.</div>');
   $('#mobile-nav').hidden = live;
   $('#mobile-nav').innerHTML = live ? '' : [
@@ -138,10 +118,6 @@ function title(name, description, buttons = '', kicker = '') {
   return '<div class="page-head"><div>' + (kicker ? '<p class="kicker">' + kicker + '</p>' : '') +
     '<h1>' + escape(name) + '</h1><p>' + escape(description) + '</p></div>' +
     (buttons ? '<div class="head-actions">' + buttons + '</div>' : '') + '</div>';
-}
-function panelHeading(name, subtitle, extra = '') {
-  return '<div class="panel-head"><div><h2>' + escape(name) + '</h2>' +
-    (subtitle ? '<p>' + escape(subtitle) + '</p>' : '') + '</div>' + extra + '</div>';
 }
 function empty(message) { return '<div class="empty">' + icon('filter', 21) + '<p>' + escape(message) + '</p></div>'; }
 function listResources(type) { return scoped(state.resources, state.environment).filter(item => !type || item.type === type); }
@@ -192,11 +168,6 @@ function incidentsPanel() {
       icon('warn', 18) + '</span><div><strong>' + escape(item.name) + '</strong><small>' + escape(item.target) +
       ' <span>·</span> ' + escape(item.time) + '</small></div>' + pill(item.severity) + '</a>').join('') + '</div>' :
       empty('No active alerts for this environment.')) + '</section>';
-}
-function metricTile(name, value, hint, glyph, accent, page) {
-  return '<a class="panel metric-card" href="' + href(page) + '"><div class="metric-top"><span>' + name +
-    '</span><span class="tile-icon ' + accent + '">' + icon(glyph, 17) + '</span></div><strong>' + value +
-    '</strong><div class="metric-hint">' + hint + '</div></a>';
 }
 function operationsTable(items) {
   if (!items.length) return empty('No operations match the current filters.');
@@ -279,7 +250,7 @@ const connectors = {
     setup: 'Set OPSDECK_GITHUB_REPOSITORY to owner/repo and OPSDECK_GITHUB_TOKEN with Actions read access to that repository.' }
 };
 
-function isLoopback() { return ['localhost','127.0.0.1'].includes(location.hostname); }
+function isLoopback() { return !samplePreview && ['localhost','127.0.0.1'].includes(location.hostname); }
 function connectionPanel(key) {
   const config = connectors[key];
   return '<section class="panel detail-panel">' + panelHeading(config.label, 'Local read-only connection',
@@ -632,7 +603,7 @@ function globalClick(event) {
   } else if (key === 'close-dialog') {
     $('#dialog').close();
   } else if (key === 'connect') {
-    if (location.pathname === '/demo') location.assign('/');
+    if (samplePreview) location.assign('/');
     else if (isLoopback()) {
       openDialog('Connect resource','<p class="dialog-copy">Configure local read-only access.</p><div class="signal-list">' +
         integrationRows() + '</div>' + connectionSetup(),target);
@@ -793,4 +764,4 @@ window.addEventListener('offline',render);
 render();
 if (route().page === 'connected') void connectedMode.enter();
 for (const operation of state.operations.filter(item => item.state === 'Queued')) finishLater(operation);
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
+if (!samplePreview && 'serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});

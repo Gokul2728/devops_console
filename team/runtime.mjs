@@ -2,12 +2,16 @@ import pg from 'pg';
 import { readFile } from 'node:fs/promises';
 import { createVault } from './vault.mjs';
 
+export class ConfigurationError extends Error {}
+
 export async function setting(name, required = true) {
   const value = process.env[name];
   const file = process.env[name + '_FILE'];
-  if (value && file) throw new Error('Configure only one source for ' + name + '.');
-  const result = file ? (await readFile(file,'utf8')).trim() : value;
-  if (required && !result) throw new Error('Missing ' + name + '.');
+  if (value && file) throw new ConfigurationError('Configure only one source for ' + name + '.');
+  const result = file ? (await readFile(file,'utf8').catch(() => {
+    throw new ConfigurationError('Cannot read ' + name + '_FILE.');
+  })).trim() : value;
+  if (required && !result) throw new ConfigurationError('Missing ' + name + '.');
   return result;
 }
 export async function openDatabase() {
@@ -15,8 +19,8 @@ export async function openDatabase() {
   const password = await setting('OPSDECK_DATABASE_PASSWORD',false);
   if (password !== undefined) {
     const url = new URL(connectionString);
-    if (url.password) throw new Error('Configure only one database password source.');
-    if (!password) throw new Error('The database password is empty.');
+    if (url.password) throw new ConfigurationError('Configure only one database password source.');
+    if (!password) throw new ConfigurationError('The database password is empty.');
     url.password = password;
     connectionString = url.href;
   }
@@ -27,10 +31,11 @@ export async function openVault() {
   return createVault(JSON.parse(await setting('OPSDECK_ENCRYPTION_KEYS')));
 }
 export function appOrigin() {
-  const value = new URL(process.env.OPSDECK_ORIGIN || '');
-  const local = ['localhost','127.0.0.1','[::1]'].includes(value.hostname) &&
+  if (!process.env.OPSDECK_ORIGIN) throw new ConfigurationError('Missing OPSDECK_ORIGIN.');
+  const value = URL.parse(process.env.OPSDECK_ORIGIN);
+  const local = value && ['localhost','127.0.0.1','[::1]'].includes(value.hostname) &&
     process.env.OPSDECK_ALLOW_HTTP_LOCAL === 'true' && value.protocol === 'http:';
-  if ((!local && value.protocol !== 'https:') || value.username || value.password || value.pathname !== '/' ||
-      value.search || value.hash) throw new Error('Configure a canonical HTTPS OpsDeck origin.');
+  if (!value || (!local && value.protocol !== 'https:') || value.username || value.password || value.pathname !== '/' ||
+      value.search || value.hash) throw new ConfigurationError('Set OPSDECK_ORIGIN to the canonical HTTPS origin.');
   return { origin:value.origin, secure:!local };
 }

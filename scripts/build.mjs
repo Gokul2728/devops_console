@@ -5,6 +5,7 @@ const MIME = {
   'index.html': 'text/html; charset=utf-8',
   'styles.css': 'text/css; charset=utf-8',
   'app.js': 'text/javascript; charset=utf-8',
+  'console-ui.js': 'text/javascript; charset=utf-8',
   'demo.js': 'text/javascript; charset=utf-8',
   'icons.js': 'text/javascript; charset=utf-8',
   'rehearsal.js': 'text/javascript; charset=utf-8',
