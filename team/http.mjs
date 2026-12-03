@@ -7,12 +7,14 @@ import { memberActions, verifiedEmail } from './members.mjs';
 import { TeamError } from './errors.mjs';
 import { consoleHash, inEnvironment } from '../public/team-routes.js';
 import { environmentNames } from '../public/console-ui.js';
+import { monitoringActions } from './monitoring.mjs';
 
 const uuid = '[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}';
 const routePattern = new RegExp('^/team/api/workspaces/(' + uuid + ')(/.*)$');
 const connectionPattern = new RegExp('^/connections/(' + uuid + ')(?:/(refresh|access)(?:/(' + uuid + '))?)?$');
 const memberPattern = new RegExp('^/members/(' + uuid + ')$');
 const sourcePattern = new RegExp('^/sources/(' + uuid + ')(?:/(metadata|query|history|jobs|access)(?:/(' + uuid + '))?)?$');
+const alertPattern = new RegExp('^/alerts/(' + uuid + ')(/acknowledge)?$');
 const hash = token => createHash('sha256').update(token).digest('hex');
 const newToken = () => randomBytes(32).toString('base64url');
 const securityHeaders = {
@@ -31,6 +33,7 @@ const assets = {
   '/console-ui.js': ['console-ui.js','text/javascript; charset=utf-8'],
   '/team-routes.js': ['team-routes.js','text/javascript; charset=utf-8'],
   '/team-inventory.js': ['team-inventory.js','text/javascript; charset=utf-8'],
+  '/team-monitoring.js': ['team-monitoring.js','text/javascript; charset=utf-8'],
   '/team-sources.js': ['team-sources.js','text/javascript; charset=utf-8'],
   '/app.js': ['app.js','text/javascript; charset=utf-8'],
   '/connected.js': ['connected.js','text/javascript; charset=utf-8'],
@@ -90,6 +93,7 @@ export function createTeamHandler({ origin, secure = true, bootstrapSubject, sto
   const connection = connectionActions(store,vault,listDroplets);
   const members = memberActions(store);
   const sources = sourceActions(store,vault,registry,sourceAdapters);
+  const monitoring = monitoringActions(store,registry?.monitors);
   const sessionName = (secure ? '__Host-' : '') + 'opsdeck_session';
   const loginName = (secure ? '__Host-' : '') + 'opsdeck_login';
   const returnName = (secure ? '__Host-' : '') + 'opsdeck_return';
@@ -154,6 +158,27 @@ export function createTeamHandler({ origin, secure = true, bootstrapSubject, sto
   }
   async function workspaceRequest(request, user, workspace, path, params) {
     const actor = user.id;
+    if (path === '/monitoring' || path === '/alerts' || path.startsWith('/alerts/')) {
+      const environment = params.get('environment') ?? 'all';
+      if (!Object.hasOwn(environmentNames,environment)) throw new TeamError(400,'Choose a valid environment.');
+      if (path === '/monitoring') {
+        method(request,'GET');
+        return json(await monitoring.summary(actor,workspace,environment));
+      }
+      if (path === '/alerts') {
+        method(request,'GET');
+        return json(await monitoring.list(actor,workspace,environment));
+      }
+      const match = path.match(alertPattern);
+      if (!match) throw new TeamError(404,'Incident not found.');
+      if (match[2]) {
+        method(request,'POST');
+        await monitoring.acknowledge(actor,workspace,environment,match[1]);
+        return json({ok:true});
+      }
+      method(request,'GET');
+      return json(await monitoring.detail(actor,workspace,environment,match[1]));
+    }
     if (path === '/search') {
       method(request,'GET');
       const query = (params.get('q') ?? '').trim().toLowerCase();

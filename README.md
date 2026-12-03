@@ -57,3 +57,7 @@ For a standalone staging server, use the [Docker Compose deployment](deploy/READ
 ### Verify
 
 Run `npm test`. Set `OPSDECK_TEST_DATABASE_URL` to an isolated PostgreSQL database to also run the team integration test. The test creates and drops its own schema and exercises owner sign-in, invited user access, provider credential protection, revocation, and audit events with a controlled identity provider and DigitalOcean fixture.
+
+## v0.5 endpoint monitoring
+
+Monitoring checks registered HTTPS endpoints and shows their latest status and response time. Alerts tracks an incident across repeated failures, acknowledgement and recovery. Overview shows the latest checks and active incident count for the selected workspace and environment. This version uses control-plane schema version 3. [Configure and verify monitoring](deploy/monitoring.md)

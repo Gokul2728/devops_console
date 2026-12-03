@@ -24,6 +24,7 @@ export async function transaction(pool, job) {
 export async function migrate(pool, workspaceName, { stagingGrants = false } = {}) {
   const migration = await readFile(new URL('./migrations/001_team.sql', import.meta.url), 'utf8');
   const sources = await readFile(new URL('./migrations/002_team_sources.sql', import.meta.url), 'utf8');
+  const monitoring = await readFile(new URL('./migrations/003_team_monitoring.sql', import.meta.url), 'utf8');
   const grants = stagingGrants
     ? await readFile(new URL('./migrations/staging-runtime-grants.sql', import.meta.url), 'utf8')
     : null;
@@ -38,6 +39,10 @@ export async function migrate(pool, workspaceName, { stagingGrants = false } = {
     if (!(await db.query('SELECT version FROM opsdeck_team_migrations WHERE version = 2')).rowCount) {
       await db.query(sources);
       await db.query('INSERT INTO opsdeck_team_migrations VALUES (2)');
+    }
+    if (!(await db.query('SELECT version FROM opsdeck_team_migrations WHERE version = 3')).rowCount) {
+      await db.query(monitoring);
+      await db.query('INSERT INTO opsdeck_team_migrations VALUES (3)');
     }
     await db.query(
       "INSERT INTO opsdeck_workspaces (id, slug, name) VALUES ($1, 'primary', $2) ON CONFLICT (slug) DO NOTHING",
@@ -66,7 +71,14 @@ export function createStore(pool) {
   return {
     async ready() {
       const result = await pool.query({
-        text:'SELECT version FROM opsdeck_team_migrations WHERE version = 2', query_timeout:2000
+        text:`SELECT version FROM opsdeck_team_migrations WHERE version = 3 AND NOT EXISTS (
+          SELECT 1 FROM (VALUES
+            ('opsdeck_monitor_leases','SELECT'),('opsdeck_monitor_leases','INSERT'),('opsdeck_monitor_leases','UPDATE'),
+            ('opsdeck_monitor_samples','SELECT'),('opsdeck_monitor_samples','INSERT'),('opsdeck_monitor_samples','DELETE'),
+            ('opsdeck_incidents','SELECT'),('opsdeck_incidents','INSERT'),('opsdeck_incidents','UPDATE')
+          ) AS required(relation,privilege)
+          WHERE has_table_privilege(to_regclass(relation),privilege) IS DISTINCT FROM true
+        )`, query_timeout:2000
       });
       return result.rowCount === 1;
     },
