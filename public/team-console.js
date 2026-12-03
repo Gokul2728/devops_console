@@ -1,6 +1,7 @@
 import { icon } from './icons.js';
 import { href, metricTile, nav, panelHeading, widgetNames } from './console-ui.js';
 import { canBrowse, canManage, date, esc, snapshotStatus, table } from './team-inventory.js';
+import { endpointRows } from './team-monitoring.js';
 
 export const canAudit = role => ['owner','auditor'].includes(role);
 
@@ -10,8 +11,8 @@ const descriptions = {
   databases:{ description:'Explore enrolled PostgreSQL and MongoDB sources with scoped read access.', permits:canBrowse },
   deployments:{ description:'Inspect GitHub Actions runs and job attempts for enrolled repositories.', permits:canBrowse },
   storage:{ description:'Volume and storage snapshot operations.', unavailable:'Storage is not connected to this workspace.' },
-  monitoring:{ description:'Endpoint, host and workload health.', unavailable:'Monitoring is not connected to this workspace.' },
-  alerts:{ description:'Alert delivery, incident evidence and response.', unavailable:'Alert collection is not connected to this workspace.' },
+  monitoring:{ description:'Endpoint availability and response times.', permits:canBrowse },
+  alerts:{ description:'Investigate and acknowledge endpoint incidents.', permits:canBrowse },
   operations:{ description:'Track approved infrastructure and deployment changes.', unavailable:'Controlled operations are not enabled for this workspace.' },
   audit:{ description:'Workspace-wide activity and read evidence.', permits:canAudit },
   settings:{ description:'Manage connections, members and workspace access.', permits:canManage }
@@ -69,20 +70,28 @@ function inventoryRows(connections) {
     '</b><span class="provider-arrow">'+icon('right',15)+'</span></a>').join('')+'</div>';
 }
 
-export function workspaceOverview({connections,sources,role,widgets=Object.keys(widgetNames),runs=[]}) {
+export function workspaceOverview({connections,sources,role,widgets=Object.keys(widgetNames),runs=[],monitoring={monitors:[]}}) {
   const browse = canBrowse(role);
   const cards = browse ? computeCard(connections,role)+sourceCard('databases',sources,role)+
     sourceCard('deployments',sources,role) : '';
+  const monitored = browse && monitoring?.monitors.length;
+  const monitorHint = monitoring ? 'Not connected' : 'Summary unavailable';
   const panels = {
-    health:panel('Service health','Endpoint and workload checks','monitoring','<p class="team-empty">Monitoring is not connected.</p>'),
+    health:browse ? panel('Service health','Latest endpoint checks','monitoring',monitored ?
+      endpointRows(monitoring.monitors.slice(0,4)) : '<p class="team-empty">'+(monitoring ?
+        'Monitoring is not connected.' : 'Monitoring summary unavailable.')+'</p>') : null,
     operations:browse?panel('Recent operations','GitHub workflow activity observed in this session','deployments',
       runs.length?table(['Workflow','Ref','Outcome','Observed'],runs.map(run=>[run.workflow,run.ref,
         run.conclusion||run.status,date(run.checkedAt)])):'<p class="team-empty">Open Deployments to read workflow history.</p>'):null,
     inventory:browse?panel('Resource inventory','DigitalOcean snapshots by authorized connection','infrastructure',inventoryRows(connections)):null
   };
-  const alerts = panel('Active alerts','Incident response','alerts','<p class="team-empty">Alert collection is not connected.</p>');
+  const alertText = monitored ? monitoring.activeIncidents+' open endpoint '+(monitoring.activeIncidents===1?'incident':'incidents') :
+    monitoring ? 'Alert collection is not connected.' : 'Alert summary unavailable.';
+  const alerts = browse ? panel('Active alerts','Incident response','alerts','<p class="team-empty">'+esc(alertText)+'</p>') : '';
   const [first,...rest] = widgets.map(widget=>panels[widget]).filter(Boolean);
-  return '<div class="metrics" aria-label="Workspace integrations">'+cards+metric('alerts','Active alerts','—','Not connected','orange')+'</div>'+
+  const alertCard = browse ? metric('alerts','Active alerts',monitored?monitoring.activeIncidents:'—',
+    monitored?'Open endpoint incidents':monitorHint,'orange') : '';
+  return '<div class="metrics" aria-label="Workspace integrations">'+cards+alertCard+'</div>'+
     '<div class="overview-grid">'+(first||'')+alerts+'</div>'+
     (rest.length?'<div class="overview-grid lower">'+rest.join('')+'</div>':'');
 }

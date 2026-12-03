@@ -34,6 +34,8 @@ Both explorers use ceilings of **30 seconds, 1,000 records and 5 MiB** per reque
 
 ## v0.5 - Explain a real 502
 
+The endpoint monitoring increment adds scheduled checks for registered HTTPS services, persistent incidents and acknowledgement in the signed-in dashboard. See the [monitoring runbook](deploy/monitoring.md) for migration 3 and the staging check. AWS inventory, CloudWatch signals, workload logs, release correlation and external alert delivery are the remaining v0.5 integrations.
+
 Start after the live dashboard and v0.4 provider gates. Add connected data to **Monitoring**, **Alerts** and **Overview**. Keep workspace and environment visible as an operator pivots between the incident, EC2, RDS and release history.
 
 1. **Collect** AWS EC2 and RDS status, EBS inventory, CloudWatch metrics and enrolled endpoint checks with a dedicated read identity. Record host, database, workload and endpoint observations separately. Capture timestamps, units, cadence and missing/stale states. Add DigitalOcean telemetry after the AWS path passes acceptance.

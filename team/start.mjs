@@ -7,6 +7,7 @@ import { createStore } from './store.mjs';
 import { createTeamHandler } from './http.mjs';
 import pg from 'pg';
 import { loadTargetRegistry } from './target-registry.mjs';
+import { startMonitoring } from './monitoring.mjs';
 
 async function startupCheck(message, check) {
   try {
@@ -75,8 +76,18 @@ async function start() {
   });
   const host = process.env.OPSDECK_HOST || '127.0.0.1';
   const port = Number(process.env.OPSDECK_PORT || 8000);
-  server.listen(port,host,() => process.stdout.write('OpsDeck team server listening.\n'));
-  for (const signal of ['SIGINT','SIGTERM']) process.once(signal,() => server.close(() => { void pool.end(); }));
+  let stopMonitoring;
+  server.listen(port,host,() => {
+    stopMonitoring = startMonitoring(pool,registry.monitors,() => process.stderr.write('OpsDeck could not store a monitoring check.\n'));
+    process.stdout.write('OpsDeck team server listening.\n');
+  });
+  for (const signal of ['SIGINT','SIGTERM']) process.once(signal,() => {
+    const stopped = stopMonitoring?.();
+    server.close(async () => {
+      await stopped;
+      await pool.end();
+    });
+  });
 }
 
 start().catch(error => {

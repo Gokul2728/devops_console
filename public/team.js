@@ -4,6 +4,7 @@ import { button, canBrowse, canManage, date, esc, inventoryOverview, table } fro
 import { canOpen, navLink, pages, workspaceOverview } from './team-console.js';
 import { consoleHash, inEnvironment, workspaceRoute } from './team-routes.js';
 import { mountSources } from './team-sources.js';
+import { alertsPage, incidentPage, monitoringPage } from './team-monitoring.js';
 
 const main = document.querySelector('#team-main');
 const dialog = document.querySelector('#team-dialog');
@@ -160,7 +161,8 @@ async function showOverview(content,{read,role,signal}) {
       const record = workflowReads.get(source.id);
       return record?.revision===source.revision ? record.runs : [];
     }).sort((a,b)=>new Date(b.checkedAt)-new Date(a.checkedAt)).slice(0,4);
-    content.innerHTML = workspaceOverview({role,sources,runs,connections:scoped('connections'),widgets:preferences.widgets});
+    content.innerHTML = workspaceOverview({role,sources,runs,connections:scoped('connections'),widgets:preferences.widgets,
+      monitoring:summaries.get('monitoring')?.items ?? null});
   };
   if (!canBrowse(role)) { paint(); return; }
   for (const [key,entry] of summaries) {
@@ -171,8 +173,9 @@ async function showOverview(content,{read,role,signal}) {
   const refresh = async (background = false) => {
     if (signal.aborted || pending) return;
     pending = true;
-    const keys = ['connections','sources'];
-    const results = await Promise.allSettled(keys.map(key=>read('/'+key,background)));
+    const keys = ['connections','sources','monitoring'];
+    const paths = ['/connections','/sources','/monitoring?environment='+state.environment];
+    const results = await Promise.allSettled(paths.map(path=>read(path,background)));
     pending = false;
     if (signal.aborted) return;
     if (results.some(result=>result.reason?.status===401)) return signedOut();
@@ -180,6 +183,7 @@ async function showOverview(content,{read,role,signal}) {
       const key = keys[i];
       if (result.status === 'fulfilled') {
         if (key === 'sources') rememberSources(result.value.sources);
+        else if (key === 'monitoring') rememberSummary(key,result.value);
         else rememberSummary(key,result.value[key]);
       }
       else summaries.delete(key);
@@ -193,6 +197,35 @@ async function showOverview(content,{read,role,signal}) {
   };
   if (!signal.aborted) {
     overviewTimer = setInterval(refreshVisible,summaryRefreshMs);
+    document.addEventListener('visibilitychange',refreshVisible,{signal});
+  }
+}
+async function showMonitoring(content,{page,route,read,role,workspace,signal}) {
+  const suffix = route.incidentId ? '/'+route.incidentId : '';
+  const path = '/'+page+suffix+'?environment='+state.environment;
+  let pending = false;
+  const refresh = async (background = false) => {
+    if (pending || signal.aborted) return;
+    pending = true;
+    try {
+      const result = await read(path,background);
+      if (signal.aborted) return;
+      content.innerHTML = page === 'monitoring' ? monitoringPage(result) :
+        route.incidentId ? incidentPage(result,role) : alertsPage(result,workspace.id);
+      if (background) status('');
+    } finally { pending = false; }
+  };
+  await refresh();
+  const refreshVisible = () => {
+    if (document.hidden || !navigator.onLine || dialog.open || content.contains(document.activeElement)) return;
+    void refresh(true).catch(error=>{
+      if (signal.aborted) return;
+      if (error.status === 401) return signedOut();
+      content.innerHTML = '<p class="panel team-empty" role="alert">'+esc(error.message)+'</p>';
+    });
+  };
+  if (!signal.aborted) {
+    overviewTimer = setInterval(refreshVisible,10000);
     document.addEventListener('visibilitychange',refreshVisible,{signal});
   }
 }
@@ -219,7 +252,8 @@ async function loadPage({focus = false} = {}) {
   }
   if ((route.workspaceId && !linked) || !canOpen(page,role)) {
     content.innerHTML = '<p class="panel team-empty" role="alert">'+
-      (route.sourceId ? 'This source is unavailable to you.' : 'Your workspace role does not include access to this page.')+'</p>';
+      (route.sourceId ? 'This source is unavailable to you.' : route.incidentId ? 'This incident is unavailable to you.' :
+        'Your workspace role does not include access to this page.')+'</p>';
     return;
   }
   if (pages[page].unavailable) {
@@ -231,6 +265,8 @@ async function loadPage({focus = false} = {}) {
   try {
     if (page === 'overview') {
       await showOverview(content,{read,role,signal});
+    } else if (page === 'monitoring' || page === 'alerts') {
+      await showMonitoring(content,{page,route,read,role,workspace,signal});
     } else if (page === 'infrastructure') {
       const {connections} = await read('/connections');
       if (signal.aborted) return;
@@ -394,6 +430,9 @@ async function runAction(target) {
       return;
     }
     if (act === 'refresh') await api(connectionPath(id,'/refresh'),'POST');
+    if (act === 'acknowledge-incident') {
+      await api(workspacePath('/alerts/'+id+'/acknowledge?environment='+state.environment),'POST',undefined,signal);
+    }
     if (act === 'remove' && confirm('Remove this saved connection from OpsDeck?')) await api(connectionPath(id),'DELETE');
     if (act === 'grant' || act === 'revoke') {
       const [connection,member] = id.split('/');

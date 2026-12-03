@@ -7,6 +7,7 @@ import { ConfigurationError } from './runtime.mjs';
 export const pilotLimits = Object.freeze({ ms:30000, rows:1000, bytes:5 * 1024 * 1024 });
 const identifier = /^[a-zA-Z_][a-zA-Z0-9_]{0,62}$/;
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
+const environments = ['development','staging','production'];
 const validId = value => typeof value === 'string' && identifier.test(value) &&
   !['__proto__','constructor','prototype'].includes(value);
 const integer = (value,min,max) => Number.isSafeInteger(value) && value >= min && value <= max;
@@ -15,6 +16,39 @@ const record = value => value !== null && typeof value === 'object' && !Array.is
 const allowedKeys = (obj,keys) => record(obj) && Object.keys(obj).every(key => keys.includes(key));
 function requireConfig(ok, hint) {
   if (!ok) throw new ConfigurationError('Invalid OPSDECK_TARGET_REGISTRY: ' + hint + '.');
+}
+function requireIdentity(raw) {
+  requireConfig(record(raw) && typeof raw.id === 'string' && /^[a-z][a-z0-9-]{0,63}$/.test(raw.id) &&
+    typeof raw.workspace === 'string' && uuid.test(raw.workspace) && cleanText(raw.label,100) &&
+    environments.includes(raw.environment),'invalid target identity, label or environment');
+}
+const hostname = value => value.split('.').every(part => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(part));
+function endpointRegistry(entries = []) {
+  requireConfig(Array.isArray(entries) && entries.length <= 32,'expected at most 32 monitors');
+  const monitors = new Map();
+  for (const raw of entries) {
+    requireIdentity(raw);
+    requireConfig(allowedKeys(raw,['id','workspace','label','environment','url','intervalSeconds','timeoutMs',
+      'failureThreshold','recoveryThreshold','severity']),'unexpected monitor fields');
+    const url = typeof raw.url === 'string' && raw.url.length <= 500 && !/[\x00-\x20\\]/.test(raw.url)
+      ? URL.parse(raw.url) : null;
+    requireConfig(url?.protocol === 'https:' && url.hostname.length <= 253 && !isIP(url.hostname) &&
+      url.hostname.includes('.') && hostname(url.hostname) && !url.port && !url.username && !url.password &&
+      !url.href.includes('?') && !url.href.includes('#'),'monitors require an HTTPS hostname and path on port 443');
+    const {id,workspace,label,environment,intervalSeconds = 20,timeoutMs = 5000,
+      failureThreshold = 2,recoveryThreshold = 1,severity = 'warning'} = raw;
+    requireConfig(integer(intervalSeconds,15,300) && integer(timeoutMs,1000,10000) &&
+      integer(failureThreshold,1,10) && integer(recoveryThreshold,1,10) &&
+      ['warning','critical'].includes(severity),'invalid monitor timing or severity');
+    const key = workspace + '/' + id;
+    requireConfig(!monitors.has(key),'duplicate workspace monitor ID');
+    monitors.set(key,{
+      id,workspace,label,environment,intervalSeconds,timeoutMs,failureThreshold,recoveryThreshold,severity,
+      hostname:url.hostname,path:url.pathname,
+      digest:createHash('sha256').update(JSON.stringify([url.href,environment])).digest('hex')
+    });
+  }
+  return monitors;
 }
 async function fileValue(path, hint) {
   requireConfig(typeof path === 'string' && isAbsolute(path), hint + ' requires an absolute mounted file path');
@@ -26,11 +60,11 @@ async function fileValue(path, hint) {
 export async function loadTargetRegistry(text, control = {}) {
   const targets = new Map();
   const limits = { ...pilotLimits };
-  if (text === undefined) return { targets,limits };
+  if (text === undefined) return { targets,limits,monitors:new Map() };
   let config;
   try { config = JSON.parse(text); }
   catch { throw new ConfigurationError('OPSDECK_TARGET_REGISTRY must be JSON.'); }
-  requireConfig(allowedKeys(config,['limits','targets']) && Array.isArray(config.targets) && config.targets.length <= 256,'expected a targets array');
+  requireConfig(allowedKeys(config,['limits','targets','monitors']) && Array.isArray(config.targets) && config.targets.length <= 256,'expected a targets array');
   if (config.limits !== undefined) {
     requireConfig(allowedKeys(config.limits,Object.keys(limits)),'unexpected limits');
     for (const [key,value] of Object.entries(config.limits)) {
@@ -40,9 +74,7 @@ export async function loadTargetRegistry(text, control = {}) {
   }
   for (const raw of config.targets) {
     const common = ['id','workspace','label','environment','provider'];
-    requireConfig(record(raw) && typeof raw.id === 'string' && /^[a-z][a-z0-9-]{0,63}$/.test(raw.id) &&
-      typeof raw.workspace === 'string' && uuid.test(raw.workspace) && cleanText(raw.label,100) &&
-      ['development','staging','production'].includes(raw.environment),'invalid target identity, label or environment');
+    requireIdentity(raw);
     const target = Object.fromEntries(common.map(key => [key,raw[key]]));
     const key = target.workspace + '/' + target.id;
     requireConfig(!targets.has(key),'duplicate workspace target ID');
@@ -63,7 +95,7 @@ export async function loadTargetRegistry(text, control = {}) {
       requireConfig((pg || target.provider === 'mongodb') &&
         allowedKeys(raw,[...common,'host','port','database','username','objects','caFile',...(!pg ? ['authSource'] : [])]),'unsupported database registration');
       requireConfig(typeof raw.host === 'string' && raw.host.length <= 253 &&
-        (isIP(raw.host) || raw.host.split('.').every(part => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(part))) &&
+        (isIP(raw.host) || hostname(raw.host)) &&
         integer(raw.port,1,65535) && validId(raw.database) && cleanText(raw.username,128),'invalid database endpoint or identity');
       requireConfig(!(pg && raw.database === control.database && raw.port === Number(control.port) &&
         raw.host.toLowerCase() === control.host?.toLowerCase()),'the control-plane database cannot be enrolled');
@@ -89,5 +121,5 @@ export async function loadTargetRegistry(text, control = {}) {
     if (privateKey) target.privateKey = privateKey;
     targets.set(key,target);
   }
-  return { targets,limits };
+  return { targets,limits,monitors:endpointRegistry(config.monitors) };
 }
