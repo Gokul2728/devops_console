@@ -60,4 +60,4 @@ Run `npm test`. Set `OPSDECK_TEST_DATABASE_URL` to an isolated PostgreSQL databa
 
 ## v0.5 endpoint monitoring
 
-Monitoring checks registered HTTPS endpoints and shows their latest status and response time. Alerts tracks an incident across repeated failures, acknowledgement and recovery. Overview shows the latest checks and active incident count for the selected workspace and environment. This version uses control-plane schema version 3. [Configure and verify monitoring](deploy/monitoring.md)
+Monitoring shows enrolled HTTPS checks and optional EC2, RDS, EBS and CloudWatch observations. Alerts combines endpoint failures, workload and verified-release evidence, and incident response. Owners and admins can set rules, silence email temporarily and enable delivery to a registered recipient. Overview shows recent health and active incidents for the selected scope. This version uses control-plane schema version 4. [Configure and verify monitoring](deploy/monitoring.md)

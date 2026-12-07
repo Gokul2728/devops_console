@@ -24,7 +24,7 @@ The **Demo layout is the design for the signed-in OpsDeck workspace**. The cutov
 
 | Gate | Required staging evidence | Current evidence |
 | --- | --- | --- |
-| AWS readiness and promotion | Confirm recovery backup, keyring, CA, schema versions `1` and `2`, runtime grants and protected target registry. Publish and scan the reviewed release SHA from `main`, then use `deploy-existing` for its exact digest. Record SSM and `/healthz`, test login and retain the previous known-good AWS image. | `45fe410` deployed successfully. A reviewed cutover revision is next |
+| AWS readiness and promotion | Confirm recovery backup, keyring, CA, schema versions `1` and `2`, runtime grants and protected target registry. Publish and scan the reviewed release SHA from `main`, then use `deploy-existing` for its exact digest. Record SSM and `/healthz`, test login and retain the previous known-good AWS image. | The v0.4 D cutover `17ef108` reached EC2 and passed deployment health checks. [Deployment run](https://github.com/trapnexadmin/devops_console/actions/runs/47079837135) |
 | A and navigation | Sign in as owner and viewer from `/` and `/demo`. Confirm the DigitalOcean scope, timestamp, grant/revoke and refresh. Navigate the live sidebar, switch workspaces in flight, verify denied deep links and exercise the fixture preview if enabled. | v0.4 D passed the local owner/viewer browser walkthrough, including scoped search, switching, revocation, mobile navigation and offline. AWS browser acceptance pending |
 | B1 PostgreSQL | On a dedicated test database, verify target CA, metadata, table browsing, permitted SQL, column restrictions and engine-level read-only enforcement. Reproduce sanitized `42501` guidance for missing schema `USAGE`. Verify scope denial, rotation, rekey and capacity limits. | v0.4 D browser reads passed against an isolated TLS PostgreSQL 17 reader. Managed target pending |
 | B2 MongoDB | On an enrolled test target, verify TLS and hostname, metadata/indexes, filter/projection/sort, canonical Extended JSON and absent versus null fields. Verify denial of unsupported operations, timeout, cancellation and revoked access. | v0.4 D browser reads passed against an isolated TLS MongoDB 7 reader, with canonical Extended JSON and absent/null cases. Enrolled target pending |
@@ -34,7 +34,7 @@ Both explorers use ceilings of **30 seconds, 1,000 records and 5 MiB** per reque
 
 ## v0.5 - Explain a real 502
 
-The endpoint monitoring increment adds scheduled checks for registered HTTPS services, persistent incidents and acknowledgement in the signed-in dashboard. See the [monitoring runbook](deploy/monitoring.md) for migration 3 and the staging check. AWS inventory, CloudWatch signals, workload logs, release correlation and external alert delivery are the remaining v0.5 integrations.
+The endpoint monitoring increment `f2aa72e` passed ECR scanning in [publish-only](https://github.com/trapnexadmin/devops_console/actions/runs/47097575583). The incident investigation increment adds enrolled AWS inventory and CloudWatch signals, structured workload and release evidence, alert rules and SES delivery. See the [monitoring runbook](deploy/monitoring.md) for schema migration 4 and the staging acceptance checks.
 
 Start after the live dashboard and v0.4 provider gates. Add connected data to **Monitoring**, **Alerts** and **Overview**. Keep workspace and environment visible as an operator pivots between the incident, EC2, RDS and release history.
 

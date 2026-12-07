@@ -14,7 +14,8 @@ const routePattern = new RegExp('^/team/api/workspaces/(' + uuid + ')(/.*)$');
 const connectionPattern = new RegExp('^/connections/(' + uuid + ')(?:/(refresh|access)(?:/(' + uuid + '))?)?$');
 const memberPattern = new RegExp('^/members/(' + uuid + ')$');
 const sourcePattern = new RegExp('^/sources/(' + uuid + ')(?:/(metadata|query|history|jobs|access)(?:/(' + uuid + '))?)?$');
-const alertPattern = new RegExp('^/alerts/(' + uuid + ')(/acknowledge)?$');
+const alertPattern = new RegExp('^/alerts/(' + uuid + ')(?:/(acknowledge|assigned|noted|resolved))?$');
+const rulePattern = /^\/monitoring\/rules\/([a-z][a-z0-9-]{0,63})$/;
 const hash = token => createHash('sha256').update(token).digest('hex');
 const newToken = () => randomBytes(32).toString('base64url');
 const securityHeaders = {
@@ -158,9 +159,15 @@ export function createTeamHandler({ origin, secure = true, bootstrapSubject, sto
   }
   async function workspaceRequest(request, user, workspace, path, params) {
     const actor = user.id;
-    if (path === '/monitoring' || path === '/alerts' || path.startsWith('/alerts/')) {
+    const rule = path.match(rulePattern);
+    if (rule || path === '/monitoring' || path === '/alerts' || path.startsWith('/alerts/')) {
       const environment = params.get('environment') ?? 'all';
       if (!Object.hasOwn(environmentNames,environment)) throw new TeamError(400,'Choose a valid environment.');
+      if (rule) {
+        method(request,'PUT');
+        await monitoring.updateRule(actor,workspace,environment,rule[1],await readJson(request));
+        return json({ok:true});
+      }
       if (path === '/monitoring') {
         method(request,'GET');
         return json(await monitoring.summary(actor,workspace,environment));
@@ -173,11 +180,14 @@ export function createTeamHandler({ origin, secure = true, bootstrapSubject, sto
       if (!match) throw new TeamError(404,'Incident not found.');
       if (match[2]) {
         method(request,'POST');
-        await monitoring.acknowledge(actor,workspace,environment,match[1]);
+        if (match[2]==='acknowledge') await monitoring.acknowledge(actor,workspace,environment,match[1]);
+        else await monitoring.respond(actor,workspace,environment,match[1],match[2],match[2]==='noted'?await readJson(request):null);
         return json({ok:true});
       }
       method(request,'GET');
-      return json(await monitoring.detail(actor,workspace,environment,match[1]));
+      const minutes = Number(params.get('minutes')??60);
+      if (![15,60,240].includes(minutes)) throw new TeamError(400,'Choose an incident range of 15, 60 or 240 minutes.');
+      return json(await monitoring.detail(actor,workspace,environment,match[1],minutes));
     }
     if (path === '/search') {
       method(request,'GET');
