@@ -2,7 +2,9 @@
 
 ## Deploy
 
-Before starting this image, back up the control plane and run `node team/admin.mjs migrate` from the reviewed image with the database migration identity. The additive migrations install versions 3 and 4. The standard staging migration applies the staging grants. For a custom runtime role such as `ops_user`, grant the permissions from [staging-runtime-grants.sql](../team/migrations/staging-runtime-grants.sql) for the new tables to that role. Readiness checks for version 4 and the required incident and monitoring permissions.
+Before starting this image, back up the control plane and run `node team/admin.mjs migrate` from the reviewed image with the database migration identity. The additive migrations install versions 3 and 4. The standard staging migration applies the staging grants. For a custom runtime role such as `ops_user`, grant the permissions from [staging-runtime-grants.sql](../team/migrations/staging-runtime-grants.sql) for the new tables to that role.
+
+Before replacing the dashboard, run `node team/admin.mjs check-db` from the scanned candidate image with the same database settings and runtime role as the dashboard. Save the JSON result with the staging evidence. A ready result includes applied migrations `1` through `4` and empty missing-relation and missing-grant lists for the readers and monitoring. A failed result exits nonzero and reports missing migrations, tables or grants when detectable. Check connectivity and the runtime database configuration if it reports `database_check_failed`.
 
 On AWS, publish and scan the reviewed image, migrate with that image, then deploy its exact digest. Keep the prior digest, Compose file and registry together for rollback. During a move from v0.4 D, deploy with a v0.4-compatible registry and add `monitors` after the switch. When rolling back from this release to the endpoint-only v0.5 image, restore its registry format as well. [AWS release procedure](aws/publish-before-migrate.md)
 

@@ -71,24 +71,51 @@ export function publicConnection(row) {
     checkedAt: last_checked_at, count: resource_count, resources, accessError: access_error };
 }
 
+export async function databaseReadiness(pool) {
+  const migrationTable = 'opsdeck_team_migrations';
+  let appliedMigrations = null;
+  let missingRelations = [];
+  let missingPrivileges = [];
+  try {
+    const { rows:[result] } = await pool.query({
+      text:`WITH required AS (
+        SELECT relation, privilege, to_regclass(relation) AS oid FROM (VALUES
+          ('opsdeck_read_slots','SELECT'),('opsdeck_read_slots','INSERT'),('opsdeck_read_slots','UPDATE'),('opsdeck_read_slots','DELETE'),
+          ('opsdeck_monitor_leases','SELECT'),('opsdeck_monitor_leases','INSERT'),('opsdeck_monitor_leases','UPDATE'),
+          ('opsdeck_monitor_samples','SELECT'),('opsdeck_monitor_samples','INSERT'),('opsdeck_monitor_samples','DELETE'),
+          ('opsdeck_incidents','SELECT'),('opsdeck_incidents','INSERT'),('opsdeck_incidents','UPDATE'),
+          ('opsdeck_monitor_evidence','SELECT'),('opsdeck_monitor_evidence','INSERT'),('opsdeck_monitor_evidence','DELETE'),
+          ('opsdeck_incident_events','SELECT'),('opsdeck_incident_events','INSERT'),
+          ('opsdeck_alert_deliveries','SELECT'),('opsdeck_alert_deliveries','INSERT'),('opsdeck_alert_deliveries','UPDATE')
+        ) AS checks(relation,privilege)
+      )
+      SELECT ARRAY(SELECT version FROM opsdeck_team_migrations ORDER BY version) AS applied,
+        ARRAY(SELECT DISTINCT relation FROM required WHERE oid IS NULL ORDER BY relation) AS missing_relations,
+        ARRAY(SELECT privilege || ' ON ' || relation FROM required
+          WHERE oid IS NOT NULL AND NOT has_table_privilege(oid,privilege) ORDER BY relation,privilege) AS missing_privileges`,
+      query_timeout:2000
+    });
+    appliedMigrations = result.applied;
+    missingRelations = result.missing_relations;
+    missingPrivileges = result.missing_privileges;
+  } catch (error) {
+    if (error.code === '42P01') missingRelations = [migrationTable];
+    else if (error.code === '42501') missingPrivileges = ['SELECT ON ' + migrationTable];
+    else throw error;
+  }
+  const missingMigrations = appliedMigrations === null ? null :
+    [1,2,3,4].filter(version => !appliedMigrations.includes(version));
+  return {
+    ready:missingMigrations?.length === 0 && missingRelations.length === 0 && missingPrivileges.length === 0,
+    appliedMigrations,missingMigrations,missingRelations,missingPrivileges
+  };
+}
+
 export function createStore(pool) {
   const read = (sql, args) => first(pool, sql, args);
   return {
     async ready() {
-      const result = await pool.query({
-        text:`SELECT version FROM opsdeck_team_migrations WHERE version = 4 AND NOT EXISTS (
-          SELECT 1 FROM (VALUES
-            ('opsdeck_monitor_leases','SELECT'),('opsdeck_monitor_leases','INSERT'),('opsdeck_monitor_leases','UPDATE'),
-            ('opsdeck_monitor_samples','SELECT'),('opsdeck_monitor_samples','INSERT'),('opsdeck_monitor_samples','DELETE'),
-            ('opsdeck_incidents','SELECT'),('opsdeck_incidents','INSERT'),('opsdeck_incidents','UPDATE'),
-            ('opsdeck_monitor_evidence','SELECT'),('opsdeck_monitor_evidence','INSERT'),('opsdeck_monitor_evidence','DELETE'),
-            ('opsdeck_incident_events','SELECT'),('opsdeck_incident_events','INSERT'),
-            ('opsdeck_alert_deliveries','SELECT'),('opsdeck_alert_deliveries','INSERT'),('opsdeck_alert_deliveries','UPDATE')
-          ) AS required(relation,privilege)
-          WHERE has_table_privilege(to_regclass(relation),privilege) IS DISTINCT FROM true
-        )`, query_timeout:2000
-      });
-      return result.rowCount === 1;
+      return (await databaseReadiness(pool)).ready;
     },
     async saveLogin(browserHash, { state, verifier, nonce }) {
       await pool.query(

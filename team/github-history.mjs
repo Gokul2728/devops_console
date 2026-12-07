@@ -195,7 +195,10 @@ async function request(ctx, path, auth, {query, body} = {}) {
       throw rate ? rateLimited() : new TeamError(503,'GitHub is temporarily unavailable.');
     }
     ctx.retries++;
-    await sleep(retryAt-now,undefined,{signal:ctx.signal});
+    // The timer can wake before the wall-clock cooldown expires.
+    for (let remaining = retryAt-Date.now(); remaining > 0; remaining = retryAt-Date.now()) {
+      await sleep(remaining,undefined,{signal:ctx.signal});
+    }
   }
 }
 

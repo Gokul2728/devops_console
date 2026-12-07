@@ -7,7 +7,7 @@ import pg from 'pg';
 import { checkEndpoint } from '../team/endpoint-check.mjs';
 import { checkDueMonitor } from '../team/monitoring.mjs';
 import { loadTargetRegistry } from '../team/target-registry.mjs';
-import { createStore, migrate } from '../team/store.mjs';
+import { createStore, databaseReadiness, migrate } from '../team/store.mjs';
 import { createTeamHandler } from '../team/http.mjs';
 import { workspaceRoute } from '../public/team-routes.js';
 import { incidentPage, monitoringPage } from '../public/team-monitoring.js';
@@ -195,13 +195,30 @@ test('PostgreSQL persists one incident, scopes its API and discards collectors t
   await root.query('CREATE SCHEMA '+schema);
   await root.query('CREATE ROLE '+role+' NOLOGIN');
   await root.query('GRANT USAGE ON SCHEMA '+schema+' TO '+role);
+  assert.deepEqual((await databaseReadiness(runtime)).missingRelations,['opsdeck_team_migrations']);
   await migrate(db,'Monitoring test');
+  assert.deepEqual((await databaseReadiness(runtime)).missingPrivileges,['SELECT ON opsdeck_team_migrations']);
   const grants = await readFile(new URL('../team/migrations/staging-runtime-grants.sql',import.meta.url),'utf8');
   await db.query(grants.replaceAll('opsdeck_runtime',role));
   const store = createStore(runtime);
   assert.ok(await store.ready());
-  await db.query('REVOKE INSERT ON opsdeck_monitor_samples FROM '+role);
+  assert.deepEqual(await databaseReadiness(runtime),{
+    ready:true,appliedMigrations:[1,2,3,4],missingMigrations:[],missingRelations:[],missingPrivileges:[]
+  });
+  await db.query('DELETE FROM opsdeck_team_migrations WHERE version=3');
+  assert.deepEqual((await databaseReadiness(runtime)).missingMigrations,[3]);
   assert.equal(await store.ready(),false);
+  await db.query('INSERT INTO opsdeck_team_migrations VALUES (3)');
+  await db.query('ALTER TABLE opsdeck_monitor_evidence RENAME TO temporarily_missing');
+  assert.deepEqual((await databaseReadiness(runtime)).missingRelations,['opsdeck_monitor_evidence']);
+  await db.query('ALTER TABLE temporarily_missing RENAME TO opsdeck_monitor_evidence');
+  await db.query('REVOKE DELETE ON opsdeck_read_slots FROM '+role);
+  await db.query('REVOKE INSERT ON opsdeck_monitor_samples FROM '+role);
+  assert.deepEqual((await databaseReadiness(runtime)).missingPrivileges,[
+    'INSERT ON opsdeck_monitor_samples','DELETE ON opsdeck_read_slots'
+  ]);
+  assert.equal(await store.ready(),false);
+  await db.query('GRANT DELETE ON opsdeck_read_slots TO '+role);
   await db.query('GRANT INSERT ON opsdeck_monitor_samples TO '+role);
   const other = randomUUID();
   await db.query("INSERT INTO opsdeck_workspaces VALUES ($1,'monitoring','Monitoring'),($2,'other','Other')",[workspace,other]);

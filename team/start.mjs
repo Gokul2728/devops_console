@@ -41,7 +41,7 @@ async function start() {
     'PostgreSQL readiness check failed. Check database connectivity, credentials, permissions, and migration.',
     () => store.ready()
   );
-  if (!ready) throw new ConfigurationError('Run the team database migration.');
+  if (!ready) throw new ConfigurationError('Database schema or runtime grants are incomplete. Run node team/admin.mjs check-db.');
   const oidc = await startupCheck(
     'OIDC discovery failed. Check OPSDECK_OIDC_ISSUER and HTTPS connectivity from the container.',
     () => connectIdentity(identity)

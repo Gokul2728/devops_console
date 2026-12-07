@@ -36,6 +36,19 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: opsdeck_test
+          POSTGRES_PASSWORD: opsdeck_fixture
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d opsdeck_test"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 15
     outputs:
       release_sha: ${{ steps.revision.outputs.sha }}
     steps:
@@ -75,6 +88,8 @@ jobs:
           package-manager-cache: false
       - run: npm ci
       - run: npm test
+        env:
+          OPSDECK_TEST_DATABASE_URL: postgresql://postgres:opsdeck_fixture@127.0.0.1:${{ job.services.postgres.ports[5432] }}/opsdeck_test
 
   deploy:
     needs: validate
