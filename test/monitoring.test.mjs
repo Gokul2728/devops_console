@@ -11,6 +11,8 @@ import { createStore, migrate } from '../team/store.mjs';
 import { createTeamHandler } from '../team/http.mjs';
 import { workspaceRoute } from '../public/team-routes.js';
 import { incidentPage, monitoringPage } from '../public/team-monitoring.js';
+import { captureAwsEvidence, collectAwsEvidence } from '../team/aws-monitoring.mjs';
+import { deliverAlert } from '../team/alert-delivery.mjs';
 
 const workspace = randomUUID();
 const registration = {id:'app-health',workspace,label:'Application health',environment:'staging',url:'https://status.example.test/healthz'};
@@ -18,6 +20,59 @@ const config = (...monitors) => JSON.stringify({targets:[],monitors});
 const configured = async input => (await loadTargetRegistry(config(input))).monitors.values().next().value;
 const signal = new AbortController().signal;
 const blocked = ['127.0.0.1','10.1.2.3','169.254.169.254','100.100.100.200','198.19.0.1','0.0.0.0','::ffff:127.0.0.1','224.0.0.1'];
+const aws = {region:'ap-south-1',roleArn:'arn:aws:iam::111122223333:role/OpsDeckRead',instanceId:'i-aaaa1111',
+  dbInstanceIdentifier:'staging-db',volumeIds:['vol-aaaa1111'],workloadLog:{group:'/staging/workload',name:'app'},
+  releaseLog:{group:'/staging/release',name:'app'}};
+const email = {region:'ap-south-1',roleArn:'arn:aws:iam::111122223333:role/OpsDeckMail',from:'alerts@example.test',to:'ops@example.test'};
+
+function awsFixture(now) {
+  const ec2 = {send:async ({input})=>{
+    if (input.InstanceIds) {
+      assert.deepEqual(input.InstanceIds,[aws.instanceId]);
+      return {InstanceStatuses:[{InstanceId:aws.instanceId,InstanceState:{Name:'running'},SystemStatus:{Status:'ok'},
+        InstanceStatus:{Status:'ok'}},{InstanceId:'i-eeee9999',InstanceState:{Name:'stopped'}}]};
+    }
+    assert.deepEqual(input.VolumeIds,aws.volumeIds);
+    return {Volumes:[{VolumeId:aws.volumeIds[0],Size:24,State:'in-use',VolumeType:'gp3'},
+      {VolumeId:'vol-eeee9999',Size:999,State:'available'}]};
+  }};
+  const rds = {send:async ({input})=>{
+    assert.equal(input.DBInstanceIdentifier,aws.dbInstanceIdentifier);
+    return {DBInstances:[{DBInstanceIdentifier:aws.dbInstanceIdentifier,DBInstanceStatus:'available',Engine:'postgres'}]};
+  }};
+  const metrics = {send:async ({input})=>{
+    assert.ok(input.MetricDataQueries.length<=10);
+    return {MetricDataResults:[{Id:'m0',StatusCode:'Complete',Timestamps:[new Date(now-60000),new Date(now+60000)],Values:[12,99]}]};
+  }};
+  const logs = {send:async ({input})=>{
+    assert.equal(input.unmask,false);
+    assert.equal(input.limit,25);
+    assert.equal(input.endTime,now);
+    const message = input.logGroupName===aws.releaseLog.group ?
+      {event:'opsdeck.release.verified',health:'healthy',sha:'a'.repeat(40),digest:'sha256:'+'b'.repeat(64)} :
+      {event:'opsdeck.workload',health:'unhealthy',restarts:3};
+    return {events:[{timestamp:now-10,message:JSON.stringify({...message,token:'sensitive-extra'})},
+      {timestamp:now-20,message:'arbitrary log line token=sensitive-extra'}]};
+  }};
+  return {ec2,rds,metrics,logs};
+}
+
+test('AWS evidence is scoped to registered IDs and retains only structured log fields',async()=>{
+  const now = Date.now();
+  const fixture = awsFixture(now);
+  const data = await collectAwsEvidence(aws,fixture,signal,now);
+  assert.equal(data.compute.value.state,'running');
+  assert.equal(data.database.value.status,'available');
+  assert.equal(data.storage.value.length,1);
+  assert.equal(data.metrics.value[0].value,12);
+  assert.equal(data.workload.value.restarts,3);
+  assert.equal(data.release.value.sha,'a'.repeat(40));
+  assert.doesNotMatch(JSON.stringify(data),/sensitive-extra|eeee9999/);
+  fixture.metrics.send = async () => { throw Object.assign(new Error('private provider message'),{name:'ThrottlingException'}); };
+  assert.deepEqual((await collectAwsEvidence(aws,fixture,signal,now)).metrics,{state:'throttled'});
+  await assert.rejects(configured({...registration,aws:{...aws,region:'https://example.test'}}),/AWS monitoring/);
+  await assert.rejects(configured({...registration,email:{...email,to:'ops@example.test,bad@example.test'}}),/SES route/);
+});
 
 test('monitor registrations pin identity and scheme and reject alternate destinations or input fields',async () => {
   const target = await configured(registration);
@@ -150,7 +205,7 @@ test('PostgreSQL persists one incident, scopes its API and discards collectors t
   await db.query('GRANT INSERT ON opsdeck_monitor_samples TO '+role);
   const other = randomUUID();
   await db.query("INSERT INTO opsdeck_workspaces VALUES ($1,'monitoring','Monitoring'),($2,'other','Other')",[workspace,other]);
-  const registry = await loadTargetRegistry(config(registration));
+  const registry = await loadTargetRegistry(config({...registration,aws,email}));
   const target = registry.monitors.get(workspace+'/'+registration.id);
   async function user(workspaceRole) {
     const id = randomUUID();
@@ -164,16 +219,24 @@ test('PostgreSQL persists one incident, scopes its API and discards collectors t
   const handle = createTeamHandler({origin,secure:false,store,registry});
   const operator = await user('operator');
   const viewer = await user('viewer');
-  const read = (tenant,path,cookie = viewer,method = 'GET') =>
-    handle(new Request(origin+'/team/api/workspaces/'+tenant+path,{method,headers:{Cookie:cookie,Origin:origin}}));
+  const owner = await user('owner');
+  const read = (tenant,path,cookie = viewer,method = 'GET',values) =>
+    handle(new Request(origin+'/team/api/workspaces/'+tenant+path,{method,headers:{Cookie:cookie,Origin:origin,
+      ...(values?{'Content-Type':'application/json'}:{})},body:values?JSON.stringify(values):undefined}));
   const body = async (tenant,path,cookie) => {
     const response = await read(tenant,path,cookie);
-    assert.equal(response.status,200);
+    assert.equal(response.status,200,response.ok?undefined:await response.text());
     return response.json();
   };
   const failure = async () => ({result:'http',httpStatus:502,latencyMs:18});
   const recovery = async () => ({result:'ok',httpStatus:200,latencyMs:12});
   const due = () => db.query('UPDATE opsdeck_monitor_leases SET next_check_at=now() WHERE workspace_id=$1',[workspace]);
+  const rule = {failureThreshold:2,recoveryThreshold:1,severity:'warning',failureSeconds:0,cooldownSeconds:0,
+    silenceUntil:null,noData:'alert',emailEnabled:true};
+  const ruleUrl = '/monitoring/rules/'+target.id+'?environment=staging';
+  assert.equal((await read(workspace,ruleUrl,viewer,'PUT',rule)).status,403);
+  assert.equal((await read(workspace,ruleUrl,owner,'PUT',{...rule,silenceUntil:'2024-04-31T00:00:00.000Z'})).status,400);
+  assert.equal((await read(workspace,ruleUrl,owner,'PUT',rule)).status,200);
   assert.equal((await body(workspace,'/monitoring?environment=production')).monitors.length,0);
   assert.equal(await checkDueMonitor(runtime,target,signal,failure),true);
   assert.equal((await body(workspace,'/alerts')).incidents.length,0);
@@ -204,6 +267,26 @@ test('PostgreSQL persists one incident, scopes its API and discards collectors t
   assert.equal((await read(workspace,path+'/acknowledge',operator,'POST')).status,200);
   assert.ok((await body(workspace,path)).incident.acknowledgedAt);
   assert.equal((await db.query("SELECT 1 FROM opsdeck_audit_events WHERE action='incident.acknowledged'")).rowCount,1);
+  assert.equal((await read(workspace,path+'/assigned',operator,'POST')).status,200);
+  assert.ok((await body(workspace,path,operator)).assignee.isYou);
+  assert.equal((await read(workspace,path+'/noted',viewer,'POST',{note:'Forbidden'})).status,403);
+  assert.equal((await read(workspace,path+'/noted',operator,'POST',{note:'Checking the staging upstream'})).status,200);
+  assert.equal((await body(workspace,path)).events[0].note,'Checking the staging upstream');
+  assert.equal((await read(workspace,path+'/resolved',operator,'POST')).status,409);
+  assert.equal(await captureAwsEvidence(runtime,target,(abort,now)=>collectAwsEvidence(aws,awsFixture(now),abort,now),signal),true);
+  assert.equal((await body(workspace,path)).aws[0].compute.value.state,'running');
+  assert.equal(Object.hasOwn((await body(workspace,path)).aws[0],'logs'),false);
+  assert.equal((await body(workspace,path,owner)).aws[0].logs.value[0].restarts,3);
+  assert.equal((await body(other,'/monitoring')).monitors.length,0);
+  assert.equal((await db.query('SELECT 1 FROM opsdeck_alert_deliveries')).rowCount,1);
+  assert.equal(await deliverAlert(runtime,target,async ()=>{throw {$metadata:{httpStatusCode:429}};},signal),true);
+  assert.equal((await body(workspace,path)).deliveries[0].status,'queued');
+  await db.query('UPDATE opsdeck_alert_deliveries SET due_at=now()');
+  assert.equal(await deliverAlert(runtime,target,async command=>{
+    assert.deepEqual(command.input.Destination.ToAddresses,[email.to]);
+    return {MessageId:'fixture-opened'};
+  },signal),true);
+  assert.equal(await deliverAlert(runtime,target,async()=>assert.fail('duplicate email'),signal),false);
   await due();
   const delayed = Promise.withResolvers();
   const collecting = Promise.withResolvers();
@@ -220,4 +303,17 @@ test('PostgreSQL persists one incident, scopes its API and discards collectors t
   assert.ok(resolved.incident.recoveredAt);
   assert.equal(resolved.checks[0].httpStatus,200);
   assert.equal((await body(workspace,'/monitoring')).activeIncidents,0);
+  assert.equal(await deliverAlert(runtime,target,async()=>{throw new Error('ambiguous connection error');},signal),true);
+  assert.equal((await body(workspace,path)).deliveries.at(-1).status,'unknown');
+  assert.equal(await deliverAlert(runtime,target,async()=>assert.fail('ambiguous delivery was replayed'),signal),false);
+  assert.equal((await read(workspace,path+'/resolved',operator,'POST')).status,200);
+  assert.ok((await body(workspace,path)).incident.resolvedAt);
+  // A silence preserves the next incident while suppressing email.
+  assert.equal((await read(workspace,ruleUrl,owner,'PUT',{...rule,failureThreshold:1,
+    silenceUntil:new Date(Date.now()+60000).toISOString()})).status,200);
+  await due();
+  assert.equal(await checkDueMonitor(runtime,target,signal,failure),true);
+  const later = (await body(workspace,'/alerts')).incidents.find(item=>!item.recoveredAt);
+  assert.ok(later);
+  assert.equal((await body(workspace,'/alerts/'+later.id)).deliveries.length,0);
 });

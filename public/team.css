@@ -46,6 +46,13 @@
 .team-table table { width:100%; border-collapse:collapse; text-align:left; font-size:.9rem; }
 .team-table td, .team-table th { padding:7px 8px; border-bottom:1px solid var(--line); }
 .team-table th { color:var(--muted); }
+.team-monitor-panel { min-width:0; overflow-wrap:anywhere; }
+.team-monitor-panel details + details { margin-top:12px; }
+.team-monitor-panel summary { cursor:pointer; }
+.team-monitor-panel form { margin-top:12px; }
+.team-monitor-panel input, .team-monitor-panel select, .team-monitor-panel textarea { max-width:100%; }
+.team-monitor-panel input[type="number"] { width:5.5rem; }
+.team-monitor-panel textarea { display:block; width:100%; min-height:5rem; }
 @media (max-width:910px) {
   #team-main { padding-inline:16px; }
   .team-app .metrics { grid-template-columns:repeat(2,minmax(0,1fr)); }

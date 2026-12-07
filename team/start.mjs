@@ -8,6 +8,8 @@ import { createTeamHandler } from './http.mjs';
 import pg from 'pg';
 import { loadTargetRegistry } from './target-registry.mjs';
 import { startMonitoring } from './monitoring.mjs';
+import { startAwsMonitoring } from './aws-monitoring.mjs';
+import { startAlertDelivery } from './alert-delivery.mjs';
 
 async function startupCheck(message, check) {
   try {
@@ -78,7 +80,10 @@ async function start() {
   const port = Number(process.env.OPSDECK_PORT || 8000);
   let stopMonitoring;
   server.listen(port,host,() => {
-    stopMonitoring = startMonitoring(pool,registry.monitors,() => process.stderr.write('OpsDeck could not store a monitoring check.\n'));
+    const report = () => process.stderr.write('OpsDeck could not complete a monitoring task.\n');
+    const workers = [startMonitoring(pool,registry.monitors,report),startAwsMonitoring(pool,registry.monitors,report),
+      startAlertDelivery(pool,registry.monitors,report)];
+    stopMonitoring = () => Promise.all(workers.map(stop=>stop()));
     process.stdout.write('OpsDeck team server listening.\n');
   });
   for (const signal of ['SIGINT','SIGTERM']) process.once(signal,() => {

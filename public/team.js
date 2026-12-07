@@ -11,6 +11,7 @@ const dialog = document.querySelector('#team-dialog');
 let disposeSources;
 let pageLoad;
 let overviewTimer;
+let incidentMinutes = 60;
 const roles = ['admin','operator','viewer','auditor','approver'];
 const state = { user:null, workspaces:[], workspace:null, environment:'all', page:'overview' };
 const summaries = new Map();
@@ -202,7 +203,7 @@ async function showOverview(content,{read,role,signal}) {
 }
 async function showMonitoring(content,{page,route,read,role,workspace,signal}) {
   const suffix = route.incidentId ? '/'+route.incidentId : '';
-  const path = '/'+page+suffix+'?environment='+state.environment;
+  const path = '/'+page+suffix+'?environment='+state.environment+(route.incidentId?'&minutes='+incidentMinutes:'');
   let pending = false;
   const refresh = async (background = false) => {
     if (pending || signal.aborted) return;
@@ -211,7 +212,7 @@ async function showMonitoring(content,{page,route,read,role,workspace,signal}) {
       const result = await read(path,background);
       if (signal.aborted) return;
       content.innerHTML = page === 'monitoring' ? monitoringPage(result) :
-        route.incidentId ? incidentPage(result,role) : alertsPage(result,workspace.id);
+        route.incidentId ? incidentPage(result,role,incidentMinutes) : alertsPage(result,workspace.id);
       if (background) status('');
     } finally { pending = false; }
   };
@@ -433,6 +434,10 @@ async function runAction(target) {
     if (act === 'acknowledge-incident') {
       await api(workspacePath('/alerts/'+id+'/acknowledge?environment='+state.environment),'POST',undefined,signal);
     }
+    if (act === 'assign-incident' || act === 'resolve-incident') {
+      const action = act==='assign-incident'?'assigned':'resolved';
+      await api(workspacePath('/alerts/'+id+'/'+action+'?environment='+state.environment),'POST',undefined,signal);
+    }
     if (act === 'remove' && confirm('Remove this saved connection from OpsDeck?')) await api(connectionPath(id),'DELETE');
     if (act === 'grant' || act === 'revoke') {
       const [connection,member] = id.split('/');
@@ -472,6 +477,11 @@ document.addEventListener('keydown',event=>{
   openSearch();
 });
 document.addEventListener('change',event => {
+  if (event.target.hasAttribute('data-incident-range')) {
+    incidentMinutes = Number(event.target.value);
+    void loadPage();
+    return;
+  }
   if (event.target.id === 'env-select') {
     changeScope(state.workspace,event.target.value);
     history.replaceState(null,'',pageLink(state.page));
@@ -491,7 +501,8 @@ window.addEventListener('hashchange',()=>{
 });
 document.addEventListener('submit',async event => {
   const form = event.target;
-  if (!['login-form','connection-form','invite-form'].includes(form.id)) return;
+  const monitorRule = form.hasAttribute('data-monitor-rule'), incidentNote = form.hasAttribute('data-incident-note');
+  if (!monitorRule && !incidentNote && !['login-form','connection-form','invite-form'].includes(form.id)) return;
   event.preventDefault();
   const button = form.querySelector('button[type=submit],button');
   const signal = pageLoad?.signal;
@@ -505,6 +516,22 @@ document.addEventListener('submit',async event => {
       return;
     }
     const values = Object.fromEntries(new FormData(form));
+    if (monitorRule) {
+      const {silence,severity,noData} = values;
+      const silenceUntil = silence==='keep' ? form.dataset.until||null :
+        silence==='clear'?null:new Date(Date.now()+Number(silence)*60000).toISOString();
+      await api(workspacePath('/monitoring/rules/'+form.dataset.id+'?environment='+state.environment),'PUT',{
+        severity,noData,silenceUntil,emailEnabled:values.emailEnabled==='on',failureThreshold:Number(values.failureThreshold),
+        recoveryThreshold:Number(values.recoveryThreshold),failureSeconds:Number(values.failureSeconds),cooldownSeconds:Number(values.cooldownSeconds)
+      },signal);
+      if (!signal?.aborted && await loadPage()) status('Alert rule saved.');
+      return;
+    }
+    if (incidentNote) {
+      await api(workspacePath('/alerts/'+form.dataset.id+'/noted?environment='+state.environment),'POST',{note:values.note},signal);
+      if (!signal?.aborted && await loadPage()) status('Incident note saved.');
+      return;
+    }
     if (form.id === 'invite-form') {
       await api(workspacePath('/invitations'),'PUT',values);
       if (!signal?.aborted && await loadPage()) status('Invitation saved. Ask the invited user to sign in with that address.');

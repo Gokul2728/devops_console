@@ -8,3 +8,6 @@ GRANT USAGE ON SEQUENCE opsdeck_audit_events_id_seq TO opsdeck_runtime;
 GRANT SELECT, INSERT, UPDATE, DELETE ON opsdeck_read_slots TO opsdeck_runtime;
 GRANT SELECT, INSERT, UPDATE ON opsdeck_monitor_leases, opsdeck_incidents TO opsdeck_runtime;
 GRANT SELECT, INSERT, DELETE ON opsdeck_monitor_samples TO opsdeck_runtime;
+GRANT SELECT, INSERT, DELETE ON opsdeck_monitor_evidence TO opsdeck_runtime;
+GRANT SELECT, INSERT ON opsdeck_incident_events TO opsdeck_runtime;
+GRANT SELECT, INSERT, UPDATE ON opsdeck_alert_deliveries TO opsdeck_runtime;

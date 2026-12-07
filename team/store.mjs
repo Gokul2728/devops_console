@@ -25,6 +25,7 @@ export async function migrate(pool, workspaceName, { stagingGrants = false } = {
   const migration = await readFile(new URL('./migrations/001_team.sql', import.meta.url), 'utf8');
   const sources = await readFile(new URL('./migrations/002_team_sources.sql', import.meta.url), 'utf8');
   const monitoring = await readFile(new URL('./migrations/003_team_monitoring.sql', import.meta.url), 'utf8');
+  const incidentEvidence = await readFile(new URL('./migrations/004_team_incident_evidence.sql', import.meta.url), 'utf8');
   const grants = stagingGrants
     ? await readFile(new URL('./migrations/staging-runtime-grants.sql', import.meta.url), 'utf8')
     : null;
@@ -43,6 +44,10 @@ export async function migrate(pool, workspaceName, { stagingGrants = false } = {
     if (!(await db.query('SELECT version FROM opsdeck_team_migrations WHERE version = 3')).rowCount) {
       await db.query(monitoring);
       await db.query('INSERT INTO opsdeck_team_migrations VALUES (3)');
+    }
+    if (!(await db.query('SELECT version FROM opsdeck_team_migrations WHERE version = 4')).rowCount) {
+      await db.query(incidentEvidence);
+      await db.query('INSERT INTO opsdeck_team_migrations VALUES (4)');
     }
     await db.query(
       "INSERT INTO opsdeck_workspaces (id, slug, name) VALUES ($1, 'primary', $2) ON CONFLICT (slug) DO NOTHING",
@@ -71,11 +76,14 @@ export function createStore(pool) {
   return {
     async ready() {
       const result = await pool.query({
-        text:`SELECT version FROM opsdeck_team_migrations WHERE version = 3 AND NOT EXISTS (
+        text:`SELECT version FROM opsdeck_team_migrations WHERE version = 4 AND NOT EXISTS (
           SELECT 1 FROM (VALUES
             ('opsdeck_monitor_leases','SELECT'),('opsdeck_monitor_leases','INSERT'),('opsdeck_monitor_leases','UPDATE'),
             ('opsdeck_monitor_samples','SELECT'),('opsdeck_monitor_samples','INSERT'),('opsdeck_monitor_samples','DELETE'),
-            ('opsdeck_incidents','SELECT'),('opsdeck_incidents','INSERT'),('opsdeck_incidents','UPDATE')
+            ('opsdeck_incidents','SELECT'),('opsdeck_incidents','INSERT'),('opsdeck_incidents','UPDATE'),
+            ('opsdeck_monitor_evidence','SELECT'),('opsdeck_monitor_evidence','INSERT'),('opsdeck_monitor_evidence','DELETE'),
+            ('opsdeck_incident_events','SELECT'),('opsdeck_incident_events','INSERT'),
+            ('opsdeck_alert_deliveries','SELECT'),('opsdeck_alert_deliveries','INSERT'),('opsdeck_alert_deliveries','UPDATE')
           ) AS required(relation,privilege)
           WHERE has_table_privilege(to_regclass(relation),privilege) IS DISTINCT FROM true
         )`, query_timeout:2000

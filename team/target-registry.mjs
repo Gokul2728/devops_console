@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { isIP } from 'node:net';
 import { ConfigurationError } from './runtime.mjs';
+import { awsRegistration, emailRegistration } from './monitor-config.mjs';
 
 export const pilotLimits = Object.freeze({ ms:30000, rows:1000, bytes:5 * 1024 * 1024 });
 const identifier = /^[a-zA-Z_][a-zA-Z0-9_]{0,62}$/;
@@ -29,7 +30,7 @@ function endpointRegistry(entries = []) {
   for (const raw of entries) {
     requireIdentity(raw);
     requireConfig(allowedKeys(raw,['id','workspace','label','environment','url','intervalSeconds','timeoutMs',
-      'failureThreshold','recoveryThreshold','severity']),'unexpected monitor fields');
+      'failureThreshold','recoveryThreshold','severity','aws','email','runbook']),'unexpected monitor fields');
     const url = typeof raw.url === 'string' && raw.url.length <= 500 && !/[\x00-\x20\\]/.test(raw.url)
       ? URL.parse(raw.url) : null;
     requireConfig(url?.protocol === 'https:' && url.hostname.length <= 253 && !isIP(url.hostname) &&
@@ -42,9 +43,14 @@ function endpointRegistry(entries = []) {
       ['warning','critical'].includes(severity),'invalid monitor timing or severity');
     const key = workspace + '/' + id;
     requireConfig(!monitors.has(key),'duplicate workspace monitor ID');
+    const aws = awsRegistration(raw.aws,requireConfig);
+    const email = emailRegistration(raw.email,requireConfig);
+    const runbook = cleanText(raw.runbook,500) ? URL.parse(raw.runbook) : null;
+    requireConfig(raw.runbook === undefined || (runbook?.protocol === 'https:' && !runbook.username && !runbook.password &&
+      !runbook.search && !runbook.hash),'enter a public HTTPS runbook URL');
     monitors.set(key,{
       id,workspace,label,environment,intervalSeconds,timeoutMs,failureThreshold,recoveryThreshold,severity,
-      hostname:url.hostname,path:url.pathname,
+      hostname:url.hostname,path:url.pathname,aws,email,runbook:runbook?.href,
       digest:createHash('sha256').update(JSON.stringify([url.href,environment])).digest('hex')
     });
   }
