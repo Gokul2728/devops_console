@@ -21,10 +21,12 @@ export function operationActions(store, grants = []) {
   return {
     list(actor,workspace) {
       return store.within(actor,workspace,roles,async (db,role)=>{
-        const {rows} = await db.query(`SELECT id,provider,label,server_id,action,requester,reviewer,created_at,expires_at,provider_reference,
-          CASE WHEN status IN ('approved','pending') AND expires_at<=now() THEN 'expired' ELSE status END AS status
-          FROM opsdeck_operations WHERE workspace_id=$1 AND ($2 OR requester=$3)
-          ORDER BY created_at DESC LIMIT 100`,[workspace,role!=='operator',actor]);
+        const {rows} = await db.query(`SELECT o.id,o.provider,o.label,o.server_id,o.action,o.requester,o.reviewer,
+          u.email AS requester_email,r.email AS reviewer_email,o.created_at,o.expires_at,o.provider_reference,
+          CASE WHEN o.status IN ('approved','pending') AND o.expires_at<=now() THEN 'expired' ELSE o.status END AS status
+          FROM opsdeck_operations o JOIN opsdeck_users u ON u.id=o.requester LEFT JOIN opsdeck_users r ON r.id=o.reviewer
+          WHERE o.workspace_id=$1 AND ($2 OR o.requester=$3)
+          ORDER BY o.created_at DESC LIMIT 100`,[workspace,role!=='operator',actor]);
         return {operations:rows,options:role==='operator'?await options(db,workspace,actor):[]};
       });
     },

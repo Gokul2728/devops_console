@@ -29,13 +29,13 @@ Use the standalone Node server with PostgreSQL, an HTTPS reverse proxy and a tru
 | Databases | Registered RDS PostgreSQL and DigitalOcean managed database inventory, and read-only access to enrolled or guided PostgreSQL and MongoDB sources with separate metadata and query grants |
 | Deployments | GitHub Actions runs and job attempts for enrolled repositories |
 | Monitoring and Alerts | Enrolled endpoint checks, optional AWS evidence, incident response and configured email delivery |
-| Operations | Staging EC2 and Droplet start, stop and reboot requests with independent approval and a separately credentialed executor |
+| Operations | Staging EC2 and Droplet start, stop and reboot requests, and allowlisted GitHub workflow dispatch, cancel and re-run, each with independent approval and a separately credentialed executor |
 | Audit log and Settings | Scoped audit activity, connections, invitations and member roles |
 | Storage | Unavailable in the live console |
 
 **Reload overview** reads scoped summaries from OpsDeck. Overview revalidates while visible and uses the current session’s summaries during navigation. Use **Infrastructure → Refresh from provider** to check EC2 or Droplets. Inventory counts are deduplicated across visible snapshots, with per-connection coverage and last successful check shown separately. The console clears protected data on scope changes, expiry and sign-out. Theme and widget layout are the live console's browser preferences. First open the app online to update any old OpsDeck service worker and enable the disconnected screen.
 
-The current release uses control-plane schema version 7. Migrations are additive: apply them with the migration owner before starting a new image, then run `node team/admin.mjs check-db` as the runtime role. It reports any missing migration, table or runtime grant. [AWS role enrollment and release verification](deploy/infrastructure.md) · [Database and GitHub enrollment](deploy/sources.md) · [Management roadmap](ROADMAP.md)
+This version uses control-plane schema version 8. Migrations are additive: apply them with the migration owner before starting a new image, then run `node team/admin.mjs check-db` as the runtime role. It reports any missing migration, table or runtime grant. [AWS role enrollment and release verification](deploy/infrastructure.md) · [Database and GitHub enrollment](deploy/sources.md) · [Management roadmap](ROADMAP.md)
 
 ### Deploy
 

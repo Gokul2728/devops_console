@@ -6,6 +6,7 @@ import { consoleHash, inEnvironment, workspaceRoute } from './team-routes.js';
 import { managedDatabaseDetail, managedDatabaseOverview } from './team-managed-databases.js';
 import { mountSources } from './team-sources.js';
 import { alertsPage, incidentPage, monitoringPage } from './team-monitoring.js';
+import { operationsPage, workflowRequestBody } from './team-operations.js';
 
 const main = document.querySelector('#team-main');
 const dialog = document.querySelector('#team-dialog');
@@ -82,12 +83,17 @@ function memberPanels({members,invitations}) {
     options(['operator','viewer','admin','auditor','approver'],'viewer') + '</select></label><button class="btn primary">Create invitation</button></form>' +
     '<div class="team-members">' + memberRows + '</div>' + (pending ? '<h3>Pending invitations</h3><div class="team-members">' + pending + '</div>' : ''));
 }
+function auditEvidence(details) {
+  if (details?.correlationId) return [details.engine,details.object,
+    details.elapsedMs != null ? details.elapsedMs+' ms' : '',details.correlationId].filter(Boolean).join(' · ');
+  if (details?.workflowId) return [details.status ?? details.action,'workflow '+details.workflowId,
+    details.ref ? 'ref '+details.ref : '',details.runId ? 'run '+details.runId : ''].filter(Boolean).join(' · ');
+  return '—';
+}
 function auditPanel(events) {
   return wrap('Audit events','Most recent workspace activity.',
-    events.length ? table(['Time','Actor','Action','Target','Outcome','Read evidence'], events.map(e =>
-      [date(e.occurred_at),e.email || e.actor_id,e.action,e.object_id,e.outcome,
-        e.details?.correlationId ? [e.details.engine,e.details.object,
-          e.details.elapsedMs != null ? e.details.elapsedMs+' ms' : '',e.details.correlationId].filter(Boolean).join(' · ') : '—'])) :
+    events.length ? table(['Time','Actor','Action','Target','Outcome','Evidence'], events.map(e =>
+      [date(e.occurred_at),e.email || e.actor_id,e.action,e.object_id,e.outcome,auditEvidence(e.details)])) :
     '<p>No events recorded.</p>');
 }
 function updateChrome() {
@@ -270,17 +276,9 @@ async function loadPage({focus = false} = {}) {
     } else if (page === 'monitoring' || page === 'alerts') {
       await showMonitoring(content,{page,route,read,role,workspace,signal});
     } else if (page === 'operations') {
-      const {operations,options} = await read('/operations');
+      const [servers,workflows] = await Promise.all([read('/operations'),read('/workflow-operations')]);
       if (signal.aborted) return;
-      const staging = inEnvironment({environment:'staging'},state.environment);
-      content.innerHTML = wrap('Staging server requests','Approvals expire after 15 minutes. Approved requests can be dispatched by the staging executor.',
-        !staging ? '<p>No operations in this environment.</p>' :
-        options.flatMap(g=>g.actions.map(action=>button('request-operation',action+' · '+g.label+' · '+g.server,
-          [g.connection,g.server,action].join('/')))).join('') +
-        (operations.length ? operations.map(op=>'<article><p>'+esc(op.label)+' · '+esc(op.provider)+' · '+esc(op.server_id)+
-          ' · '+esc(op.action)+' · '+esc(op.status)+(op.provider_reference?' · '+esc(op.provider_reference):'')+'</p><small>Request '+esc(op.id)+' · Requested by '+esc(op.requester)+' · Expires '+esc(date(op.expires_at))+'</small>'+
-          (role==='approver' && op.status==='pending' ? button('approve-operation','Approve',op.id)+button('reject-operation','Reject',op.id) : '')+'</article>').join('') :
-          '<p>No staging requests.</p>'));
+      content.innerHTML = operationsPage(servers,workflows,role,state.environment);
     } else if (page === 'infrastructure') {
       const {connections} = await read('/connections');
       if (signal.aborted) return;
@@ -448,6 +446,9 @@ async function runAction(target) {
     if (act === 'approve-operation' || act === 'reject-operation') {
       await api(workspacePath('/operations/'+id+'/'+(act==='approve-operation'?'approved':'rejected')),'POST',undefined,signal);
     }
+    if (act === 'approve-workflow' || act === 'reject-workflow') {
+      await api(workspacePath('/workflow-operations/'+id+'/'+(act==='approve-workflow'?'approved':'rejected')),'POST',undefined,signal);
+    }
     if (act === 'connect-aws') {
       const {registrations,externalId} = await api(workspacePath('/aws-registrations'),'GET',undefined,signal);
       if (signal.aborted) return;
@@ -545,6 +546,13 @@ document.addEventListener('keydown',event=>{
   openSearch();
 });
 document.addEventListener('change',event => {
+  const workflowAction = event.target.closest('[data-workflow-request] [name=action]');
+  if (workflowAction) {
+    for (const group of workflowAction.form.querySelectorAll('fieldset[data-for]')) {
+      group.hidden = (group.dataset.for === 'dispatch') !== (workflowAction.value === 'dispatch');
+    }
+    return;
+  }
   if (event.target.hasAttribute('data-incident-range')) {
     incidentMinutes = Number(event.target.value);
     void loadPage();
@@ -572,12 +580,19 @@ document.addEventListener('submit',async event => {
   const monitorRule = form.hasAttribute('data-monitor-rule'), incidentNote = form.hasAttribute('data-incident-note');
   const awsSetup = form.hasAttribute('data-aws-setup');
   const awsForm = awsSetup || form.hasAttribute('data-aws-registration'), serverForm = form.hasAttribute('data-server-access');
-  if (!awsForm && !serverForm && !monitorRule && !incidentNote && !['login-form','connection-form','invite-form'].includes(form.id)) return;
+  const workflowForm = form.hasAttribute('data-workflow-request');
+  if (!awsForm && !serverForm && !monitorRule && !incidentNote && !workflowForm &&
+      !['login-form','connection-form','invite-form'].includes(form.id)) return;
   event.preventDefault();
   const button = form.querySelector('button[type=submit],button');
   const signal = pageLoad?.signal;
   button.disabled = true;
   try {
+    if (workflowForm) {
+      await api(workspacePath('/workflow-operations'),'POST',workflowRequestBody(form),signal);
+      if (!signal?.aborted && await loadPage()) status('Workflow request created. A different member must approve it within 15 minutes.');
+      return;
+    }
     if (form.id === 'login-form') {
       const { location:destination } = await api(form.action,'POST',{returnTo:consoleHash(location.hash)});
       const authorize = new URL(destination);
@@ -630,7 +645,7 @@ document.addEventListener('submit',async event => {
     else if (error.status === 401) {
       if (dialog.open) dialog.close();
       signedOut();
-    } else if (awsForm || serverForm) form.querySelector('[role=alert]').textContent = error.message;
+    } else if (awsForm || serverForm || workflowForm) form.querySelector('[role=alert]').textContent = error.message;
     else if (form.id === 'connection-form') form.querySelector('#form-status').textContent = error.message;
     else status(error.message,true);
   } finally { button.disabled = false; }

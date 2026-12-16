@@ -45,8 +45,10 @@ export function memberActions(store) {
         const member = requireRow(rows[0],'Workspace member not found.');
         if (target === actor || member.role === 'owner') throw new TeamError(403,'The workspace owner cannot be changed here.');
         if (nextRole !== member.role) {
-          await db.query(`UPDATE opsdeck_operations SET status='cancelled' WHERE workspace_id=$1 AND
-            (requester=$2 OR reviewer=$2) AND status IN ('pending','approved')`,[workspace,target]);
+          for (const table of ['opsdeck_operations','opsdeck_workflow_operations']) {
+            await db.query(`UPDATE ${table} SET status='cancelled' WHERE workspace_id=$1 AND
+              (requester=$2 OR reviewer=$2) AND status IN ('pending','approved')`,[workspace,target]);
+          }
         }
         if (nextRole === null) {
           await db.query('DELETE FROM opsdeck_memberships WHERE workspace_id=$1 AND user_id=$2',[workspace,target]);

@@ -11,6 +11,7 @@ import { environmentNames } from '../public/console-ui.js';
 import { monitoringActions } from './monitoring.mjs';
 
 import { operationActions } from './operations.mjs';
+import { workflowOperationActions } from './workflow-operations.mjs';
 import { managedDatabaseActions } from './managed-databases.mjs';
 
 const uuid = '[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}';
@@ -40,6 +41,7 @@ const assets = {
   '/team-routes.js': ['team-routes.js','text/javascript; charset=utf-8'],
   '/team-inventory.js': ['team-inventory.js','text/javascript; charset=utf-8'],
   '/team-monitoring.js': ['team-monitoring.js','text/javascript; charset=utf-8'],
+  '/team-operations.js': ['team-operations.js','text/javascript; charset=utf-8'],
   '/team-managed-databases.js': ['team-managed-databases.js','text/javascript; charset=utf-8'],
   '/team-sources.js': ['team-sources.js','text/javascript; charset=utf-8'],
   '/app.js': ['app.js','text/javascript; charset=utf-8'],
@@ -99,6 +101,7 @@ export function createTeamHandler({ origin, secure = true, bootstrapSubject, sto
   managedDatabaseAdapters, onError = () => {} }) {
   const connection = connectionActions(store,vault,listDroplets,registry?.awsInventory,listEc2);
   const operations = operationActions(store,registry?.operationGrants);
+  const workflowOperations = workflowOperationActions(store,registry);
   const members = memberActions(store);
   const sources = sourceActions(store,vault,registry,sourceAdapters,controlDatabase);
   const managedDatabases = managedDatabaseActions(store,registry,sources,managedDatabaseAdapters);
@@ -278,6 +281,16 @@ export function createTeamHandler({ origin, secure = true, bootstrapSubject, sto
     if (review) {
       method(request,'POST');
       return json(await operations.review(actor,workspace,review[1],review[2]));
+    }
+    if (path === '/workflow-operations') {
+      method(request,'GET','POST');
+      return request.method==='GET' ? json(await workflowOperations.list(actor,workspace)) :
+        json(await workflowOperations.request(actor,workspace,await readJson(request,16384)),201);
+    }
+    const workflowReview = path.match(new RegExp('^/workflow-operations/('+uuid+')/(approved|rejected)$'));
+    if (workflowReview) {
+      method(request,'POST');
+      return json(await workflowOperations.review(actor,workspace,workflowReview[1],workflowReview[2]));
     }
     if (path === '/aws-registrations') {
       method(request,'GET');

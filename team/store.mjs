@@ -8,7 +8,7 @@ export const providerAdmins = ['owner', 'admin'];
 
 // Schema version N is migrationFiles[N - 1]. Append new migrations; never reorder or remove them.
 const migrationFiles = ['001_team.sql', '002_team_sources.sql', '003_team_monitoring.sql', '004_team_incident_evidence.sql',
-  '005_team_infrastructure.sql', '006_operations.sql', '007_guided_connections.sql'];
+  '005_team_infrastructure.sql', '006_operations.sql', '007_guided_connections.sql', '008_workflow_operations.sql'];
 export const schemaVersions = Object.freeze(migrationFiles.map((_, index) => index + 1));
 
 // Table privileges the runtime role uses. Keep in sync with migrations/staging-runtime-grants.sql.
@@ -31,7 +31,8 @@ export const runtimePrivileges = Object.freeze({
   opsdeck_monitor_evidence: ['SELECT', 'INSERT', 'DELETE'],
   opsdeck_incident_events: ['SELECT', 'INSERT'],
   opsdeck_alert_deliveries: ['SELECT', 'INSERT', 'UPDATE'],
-  opsdeck_operations: ['SELECT', 'INSERT', 'UPDATE']
+  opsdeck_operations: ['SELECT', 'INSERT', 'UPDATE'],
+  opsdeck_workflow_operations: ['SELECT', 'INSERT', 'UPDATE']
 });
 
 export async function transaction(pool, job) {

@@ -4,6 +4,7 @@ import { isAbsolute } from 'node:path';
 import { isIP } from 'node:net';
 import { ConfigurationError } from './runtime.mjs';
 import { awsRegistration, emailRegistration } from './monitor-config.mjs';
+import { workflowGrantRegistry } from './workflow-policy.mjs';
 
 export const pilotLimits = Object.freeze({ ms:30000, rows:1000, bytes:5 * 1024 * 1024 });
 const identifier = /^[a-zA-Z_][a-zA-Z0-9_]{0,62}$/;
@@ -116,15 +117,48 @@ async function fileValue(path, hint) {
   catch { throw new ConfigurationError('Cannot read ' + hint + ' in OPSDECK_TARGET_REGISTRY.'); }
 }
 
+const targetFields = ['id','workspace','label','environment','provider'];
+const targetDigest = target => createHash('sha256').update(JSON.stringify(target)).digest('hex');
+// The digest covers these fields in this order and never the private key, so readers and executors agree.
+function assignGithubTarget(raw, target) {
+  requireConfig(allowedKeys(raw,[...targetFields,'appId','privateKeyFile','installationId','repository','repositoryId','workflows']) &&
+    [raw.appId,raw.installationId,raw.repositoryId].every(v => integer(v,1,Number.MAX_SAFE_INTEGER)) &&
+    typeof raw.repository === 'string' && /^[\w-]+\/[\w.-]+$/.test(raw.repository) &&
+    !['.','..'].includes(raw.repository.split('/')[1]),'invalid GitHub App/repository registration');
+  const workflows = raw.workflows ?? {};
+  requireConfig(record(workflows) && Object.entries(workflows).every(([id,label]) => /^[1-9]\d*$/.test(id) && cleanText(label,100)),'invalid workflow mapping');
+  Object.assign(target,{appId:raw.appId,installationId:raw.installationId,repositoryId:raw.repositoryId,repository:raw.repository,workflows});
+}
+
+// The workflow executor needs only GitHub identities and workflow grants, without the reader's key or CA files.
+export function workflowPolicy(text) {
+  let config;
+  try { config = JSON.parse(text); }
+  catch { throw new ConfigurationError('OPSDECK_TARGET_REGISTRY must be JSON.'); }
+  requireConfig(record(config) && Array.isArray(config.targets) && config.targets.length <= 256,'expected a targets array');
+  const targets = new Map();
+  for (const raw of config.targets) {
+    if (raw?.provider !== 'github') continue;
+    requireIdentity(raw);
+    const target = Object.fromEntries(targetFields.map(key => [key,raw[key]]));
+    const key = target.workspace + '/' + target.id;
+    requireConfig(!targets.has(key),'duplicate workspace target ID');
+    assignGithubTarget(raw,target);
+    target.digest = targetDigest(target);
+    targets.set(key,target);
+  }
+  return { targets,grants:workflowGrantRegistry(config.workflowGrants,targets,requireConfig) };
+}
+
 // Only deployment-owned records can introduce hosts, object names, repository IDs or key paths.
 export async function loadTargetRegistry(text, control = {}) {
   const targets = new Map();
   const limits = { ...pilotLimits };
-  if (text === undefined) return { targets,limits,operationGrants:[],monitors:new Map(),awsInventory:new Map(),managedDatabases:new Map() };
+  if (text === undefined) return { targets,limits,operationGrants:[],workflowGrants:[],monitors:new Map(),awsInventory:new Map(),managedDatabases:new Map() };
   let config;
   try { config = JSON.parse(text); }
   catch { throw new ConfigurationError('OPSDECK_TARGET_REGISTRY must be JSON.'); }
-  requireConfig(allowedKeys(config,['limits','targets','monitors','awsInventory','operationGrants','managedDatabases']) && Array.isArray(config.targets) && config.targets.length <= 256,'expected a targets array');
+  requireConfig(allowedKeys(config,['limits','targets','monitors','awsInventory','operationGrants','workflowGrants','managedDatabases']) && Array.isArray(config.targets) && config.targets.length <= 256,'expected a targets array');
   if (config.limits !== undefined) {
     requireConfig(allowedKeys(config.limits,Object.keys(limits)),'unexpected limits');
     for (const [key,value] of Object.entries(config.limits)) {
@@ -133,24 +167,18 @@ export async function loadTargetRegistry(text, control = {}) {
     }
   }
   for (const raw of config.targets) {
-    const common = ['id','workspace','label','environment','provider'];
     requireIdentity(raw);
-    const target = Object.fromEntries(common.map(key => [key,raw[key]]));
+    const target = Object.fromEntries(targetFields.map(key => [key,raw[key]]));
     const key = target.workspace + '/' + target.id;
     requireConfig(!targets.has(key),'duplicate workspace target ID');
     let privateKey;
     if (target.provider === 'github') {
-      requireConfig(allowedKeys(raw,[...common,'appId','privateKeyFile','installationId','repository','repositoryId','workflows']) &&
-        [raw.appId,raw.installationId,raw.repositoryId].every(v => integer(v,1,Number.MAX_SAFE_INTEGER)) &&
-        typeof raw.repository === 'string' && /^[\w-]+\/[\w.-]+$/.test(raw.repository) &&
-        !['.','..'].includes(raw.repository.split('/')[1]),'invalid GitHub App/repository registration');
-      const workflows = raw.workflows ?? {};
-      requireConfig(record(workflows) && Object.entries(workflows).every(([id,label]) => /^[1-9]\d*$/.test(id) && cleanText(label,100)),'invalid workflow mapping');
-      Object.assign(target,{appId:raw.appId,installationId:raw.installationId,repositoryId:raw.repositoryId,repository:raw.repository,workflows});
+      assignGithubTarget(raw,target);
       privateKey = await fileValue(raw.privateKeyFile,'GitHub App key');
       try { requireConfig(createPrivateKey(privateKey).asymmetricKeyType === 'rsa','expected an RSA GitHub App key'); }
       catch { throw new ConfigurationError('Invalid GitHub App signing key in OPSDECK_TARGET_REGISTRY.'); }
     } else {
+      const common = targetFields;
       const pg = target.provider === 'postgresql';
       requireConfig((pg || target.provider === 'mongodb') &&
         allowedKeys(raw,[...common,'host','port','database','username','objects','caFile',...(!pg ? ['authSource'] : [])]),'unsupported database registration');
@@ -177,13 +205,14 @@ export async function loadTargetRegistry(text, control = {}) {
       if (raw.caFile !== undefined) target.ca = await fileValue(raw.caFile,'database CA');
     }
     // Repointing a registration must not forward old credentials to a different endpoint.
-    target.digest = createHash('sha256').update(JSON.stringify(target)).digest('hex');
+    target.digest = targetDigest(target);
     if (privateKey) target.privateKey = privateKey;
     targets.set(key,target);
   }
   const operationGrants = config.operationGrants ?? [];
   requireConfig(validOperationGrants(operationGrants),'invalid staging operation grant');
-  return { targets,limits,operationGrants,monitors:endpointRegistry(config.monitors),awsInventory:awsInventoryRegistry(config.awsInventory),
+  return { targets,limits,operationGrants,workflowGrants:workflowGrantRegistry(config.workflowGrants,targets,requireConfig),
+    monitors:endpointRegistry(config.monitors),awsInventory:awsInventoryRegistry(config.awsInventory),
     managedDatabases:managedDatabaseRegistry(config.managedDatabases,targets) };
 }
 

@@ -153,6 +153,8 @@ export function sourceActions(store,vault,registry = emptyRegistry,adapters = pr
     async remove(ctx,id) {
       await within(ctx,providerAdmins,async (db,role) => {
         await lookup(db,ctx,id,role,true);
+        await db.query(`UPDATE opsdeck_workflow_operations SET status='cancelled'
+          WHERE workspace_id=$1 AND connection_id=$2 AND status IN ('pending','approved')`,[ctx.workspace,id]);
         await db.query('DELETE FROM opsdeck_connections WHERE workspace_id=$1 AND id=$2',[ctx.workspace,id]);
         await audit(db,ctx.workspace,ctx.actor,'source.disconnect',id);
       });
@@ -179,6 +181,8 @@ export function sourceActions(store,vault,registry = emptyRegistry,adapters = pr
         await db.query('DELETE FROM opsdeck_connection_grants WHERE workspace_id=$1 AND connection_id=$2 AND user_id=$3',[ctx.workspace,id,member]);
         if (level !== 'none') await db.query(`INSERT INTO opsdeck_connection_grants (workspace_id,connection_id,user_id,query_access)
           VALUES ($1,$2,$3,$4)`,[ctx.workspace,id,member,level === 'query']);
+        else await db.query(`UPDATE opsdeck_workflow_operations SET status='cancelled' WHERE workspace_id=$1 AND connection_id=$2
+          AND requester=$3 AND status IN ('pending','approved')`,[ctx.workspace,id,member]);
         await db.query('UPDATE opsdeck_connections SET revision=revision+1 WHERE workspace_id=$1 AND id=$2',[ctx.workspace,id]);
         await audit(db,ctx.workspace,ctx.actor,'source.access',id+'/'+member,'success',{level});
       });
