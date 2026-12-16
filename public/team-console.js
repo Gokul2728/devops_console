@@ -70,27 +70,38 @@ function inventoryRows(connections) {
     '</b><span class="provider-arrow">'+icon('right',15)+'</span></a>').join('')+'</div>';
 }
 
+const roleSummaries = {
+  auditor:'Review scoped audit events and staging operation records. Inventory and data access require a separate role.',
+  approver:'Review staging server requests made by other members. Inventory and data access require a separate role.'
+};
+
+function roleOverview(role) {
+  const links = ['operations','audit'].filter(page => canOpen(page,role)).map(page =>
+    '<a class="btn" href="'+href(page)+'">'+icon(pages[page].icon,16)+'<span>Open '+pages[page].label.toLowerCase()+'</span></a>').join('');
+  return '<section class="panel">'+panelHeading('Your workspace role',roleSummaries[role] ?? 'Ask a workspace owner for access to more pages.')+
+    '<div class="team-section-body">'+(links ? '<div class="team-actions">'+links+'</div>' : '')+'</div></section>';
+}
+
 export function workspaceOverview({connections,sources,role,widgets=Object.keys(widgetNames),runs=[],monitoring={monitors:[]}}) {
-  const browse = canBrowse(role);
-  const cards = browse ? computeCard(connections,role)+sourceCard('databases',sources,role)+
-    sourceCard('deployments',sources,role) : '';
-  const monitored = browse && monitoring?.monitors.length;
+  if (!canBrowse(role)) return roleOverview(role);
+  const cards = computeCard(connections,role)+sourceCard('databases',sources,role)+sourceCard('deployments',sources,role);
+  const monitored = monitoring?.monitors.length;
   const monitorHint = monitoring ? 'Not connected' : 'Summary unavailable';
   const panels = {
-    health:browse ? panel('Service health','Latest endpoint checks','monitoring',monitored ?
+    health:panel('Service health','Latest endpoint checks','monitoring',monitored ?
       endpointRows(monitoring.monitors.slice(0,4)) : '<p class="team-empty">'+(monitoring ?
-        'Monitoring is not connected.' : 'Monitoring summary unavailable.')+'</p>') : null,
-    operations:browse?panel('Recent operations','GitHub workflow activity observed in this session','deployments',
+        'Monitoring is not connected.' : 'Monitoring summary unavailable.')+'</p>'),
+    operations:panel('Recent operations','GitHub workflow activity observed in this session','deployments',
       runs.length?table(['Workflow','Ref','Outcome','Observed'],runs.map(run=>[run.workflow,run.ref,
-        run.conclusion||run.status,date(run.checkedAt)])):'<p class="team-empty">Open Deployments to read workflow history.</p>'):null,
-    inventory:browse?panel('Resource inventory','Server snapshots by authorized connection','infrastructure',inventoryRows(connections)):null
+        run.conclusion||run.status,date(run.checkedAt)])):'<p class="team-empty">Open Deployments to read workflow history.</p>'),
+    inventory:panel('Resource inventory','Server snapshots by authorized connection','infrastructure',inventoryRows(connections))
   };
   const alertText = monitored ? monitoring.activeIncidents+' open endpoint '+(monitoring.activeIncidents===1?'incident':'incidents') :
     monitoring ? 'Alert collection is not connected.' : 'Alert summary unavailable.';
-  const alerts = browse ? panel('Active alerts','Incident response','alerts','<p class="team-empty">'+esc(alertText)+'</p>') : '';
+  const alerts = panel('Active alerts','Incident response','alerts','<p class="team-empty">'+esc(alertText)+'</p>');
   const [first,...rest] = widgets.map(widget=>panels[widget]).filter(Boolean);
-  const alertCard = browse ? metric('alerts','Active alerts',monitored?monitoring.activeIncidents:'—',
-    monitored?'Open endpoint incidents':monitorHint,'orange') : '';
+  const alertCard = metric('alerts','Active alerts',monitored?monitoring.activeIncidents:'—',
+    monitored?'Open endpoint incidents':monitorHint,'orange');
   return '<div class="metrics" aria-label="Workspace integrations">'+cards+alertCard+'</div>'+
     '<div class="overview-grid">'+(first||'')+alerts+'</div>'+
     (rest.length?'<div class="overview-grid lower">'+rest.join('')+'</div>':'');

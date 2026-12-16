@@ -376,7 +376,7 @@ export function createTeamHandler({ origin, secure = true, bootstrapSubject, sto
     } catch (error) {
       if (error instanceof TeamError) return json({ error:error.message }, error.status);
       if (error?.code === '23505') return json({ error:'A connection with that label already exists.' },409);
-      onError();
+      onError(error);
       return json({ error:'The server could not complete the request.' },500);
     }
   };

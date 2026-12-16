@@ -15,8 +15,10 @@ const labelIsValid = value => typeof value === 'string' && value.trim() && value
 export const awsSetupExternalId = workspace => 'opsdeck-guided-'+workspace;
 
 export function guidedAwsTarget(workspace,input) {
-  const {roleArn,region,environment,label} = input;
-  if (!awsRole(input) || !labelIsValid(label) || !environments.includes(environment) ||
+  const trimmed = value => typeof value === 'string' ? value.trim() : value;
+  const roleArn = trimmed(input.roleArn), region = trimmed(input.region);
+  const {environment,label} = input;
+  if (!awsRole({roleArn,region}) || !labelIsValid(label) || !environments.includes(environment) ||
       Object.keys(input).some(key => !['roleArn','region','environment','label'].includes(key))) {
     throw new TeamError(400,'Enter an IAM role ARN, AWS region, label and environment.');
   }
@@ -52,7 +54,9 @@ function certificate(value) {
 
 export async function guidedDatabaseTarget(workspace,input,control) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new TeamError(400,'Enter a database target.');
-  const {provider,label,environment,database,username,objects} = input;
+  const {provider,label,environment,objects} = input;
+  // Copied connection details often carry surrounding whitespace. The password is never altered.
+  const [database,username] = [input.database,input.username].map(value => typeof value === 'string' ? value.trim() : value);
   const pg = provider === 'postgresql';
   if ((!pg && provider !== 'mongodb') || Object.keys(input).some(key =>
     !['provider','label','environment','database','username','objects','host',...(pg ? ['port','ca'] : [])].includes(key))) {

@@ -3,7 +3,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import pg from 'pg';
 import { TeamError } from '../team/errors.mjs';
-import { guidedDatabaseTarget, guidedLookup } from '../team/guided-connections.mjs';
+import { guidedAwsTarget, guidedDatabaseTarget, guidedLookup } from '../team/guided-connections.mjs';
 import { createTeamHandler } from '../team/http.mjs';
 import { createStore, migrate } from '../team/store.mjs';
 import { createVault } from '../team/vault.mjs';
@@ -20,6 +20,11 @@ test('guided database settings only accept supported provider hosts and verified
   const target = await guidedDatabaseTarget(workspace,mongo);
   assert.equal(target.host,'events.fixture.mongodb.net');
   assert.equal(target.authSource,'admin');
+  const padded = await guidedDatabaseTarget(workspace,{...mongo,database:' events ',username:'reader\n'});
+  assert.deepEqual([padded.id,padded.database,padded.username],[target.id,'events','reader']);
+  const role = {roleArn:'arn:aws:iam::123456789012:role/OpsDeckInventory',region:'ap-south-1',environment:'staging',label:'AWS'};
+  const pasted = guidedAwsTarget(workspace,{...role,roleArn:'  '+role.roleArn+'\n',region:' ap-south-1 '});
+  assert.deepEqual([pasted.id,pasted.roleArn,pasted.region],[guidedAwsTarget(workspace,role).id,role.roleArn,role.region]);
   for (const host of ['127.0.0.1','events.mongodb.net.fixture.test','mongodb+srv://reader:password@events.mongodb.net',
     'mongodb+srv://events.mongodb.net@outside.mongodb.net','mongodb+srv://events.mongodb.net:27017']) {
     await assert.rejects(guidedDatabaseTarget(workspace,{...mongo,host}),{status:400});

@@ -187,6 +187,11 @@ test('live console resolves its own pages and legacy source links without granti
   assert.equal(canOpen('settings','viewer'),false);
   assert.equal(canOpen('audit','auditor'),true);
   assert.equal(canOpen('databases','auditor'),false);
+  const approver = workspaceOverview({role:'approver'}), auditor = workspaceOverview({role:'auditor'});
+  assert.match(approver,/href="#\/operations"/);
+  assert.doesNotMatch(approver,/href="#\/(?:audit|infrastructure|databases)"/);
+  assert.match(auditor,/href="#\/operations"[^]*href="#\/audit"/);
+  assert.doesNotMatch(auditor,/Compute instances|Resource inventory/);
 });
 
 test('demo aliases the live shell and the optional preview loads the fixture app', async () => {
