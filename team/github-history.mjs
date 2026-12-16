@@ -3,6 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { TeamError } from './errors.mjs';
 
 const api = 'https://api.github.com';
+const apiVersion = '2026-03-10';
 const pageSize = 25;
 const maxPage = 1000;
 const ceilings = { ms:30000, bytes:5 * 1024 * 1024, rows:1000 };
@@ -76,7 +77,7 @@ function selection(target, operation, input, size) {
   return { page,path,query,workflowId,cap };
 }
 
-function appJwt(target) {
+export function appJwt(target) {
   try {
     const key = createPrivateKey(target.privateKey);
     if (key.asymmetricKeyType !== 'rsa') throw misconfigured();
@@ -87,7 +88,7 @@ function appJwt(target) {
   } catch { throw misconfigured(); }
 }
 
-function matchesRepo(repo, target) {
+export function matchesRepo(repo, target) {
   return repo?.id === target.repositoryId && typeof repo.full_name === 'string' &&
     repo.full_name.toLowerCase() === target.repository.toLowerCase();
 }
@@ -112,7 +113,7 @@ function retryTime(headers) {
   return hinted.length ? Math.max(...hinted) : null;
 }
 
-async function bodyText(response, ctx, max = ctx.remaining) {
+export async function bodyText(response, ctx, max = ctx.remaining) {
   const limit = Math.min(max,ctx.remaining);
   if (Number(response.headers.get('content-length')) > limit) {
     discard(response);
@@ -143,11 +144,27 @@ async function bodyText(response, ctx, max = ctx.remaining) {
   }
 }
 
-function discard(response) {
+export function discard(response) {
   void response.body?.cancel().catch(() => {});
 }
 
-async function request(ctx, path, auth, {query, body} = {}) {
+export function githubHeaders(token, json = false) {
+  return { Accept:'application/vnd.github+json', Authorization:'Bearer '+token, 'User-Agent':'OpsDeck-team',
+    'X-GitHub-Api-Version':apiVersion,...(json ? {'Content-Type':'application/json'} : {}) };
+}
+
+export function githubContext({ signal, fetcher = fetch, ms = ceilings.ms, bytes = ceilings.bytes }) {
+  const deadline = Date.now()+ms;
+  const timer = AbortSignal.timeout(ms);
+  return { fetcher,deadline,signal:signal ? AbortSignal.any([signal,timer]) : timer,retries:0,remaining:bytes,
+    check() {
+      if (signal?.aborted) throw new TeamError(409,'The GitHub read was canceled or access changed.');
+      if (timer.aborted || Date.now() >= deadline) throw new TeamError(504,'The GitHub read deadline expired.');
+    }
+  };
+}
+
+export async function request(ctx, path, auth, {query, body} = {}) {
   // Paths are built only from the registered slug, checked integers, and fixed API routes.
   const url = new URL(api+path);
   if (url.origin !== api || url.username || url.password || url.search || url.hash) throw misconfigured();
@@ -159,10 +176,7 @@ async function request(ctx, path, auth, {query, body} = {}) {
     let response;
     try {
       response = await ctx.fetcher(url,{ method:body ? 'POST' : 'GET', redirect:'error',cache:'no-store',
-        credentials:'omit', signal:ctx.signal, headers:{
-          Accept:'application/vnd.github+json', Authorization:'Bearer '+auth.token, 'User-Agent':'OpsDeck-team',
-          'X-GitHub-Api-Version':'2026-03-10',...(body ? {'Content-Type':'application/json'} : {})
-        }, ...(body ? {body:JSON.stringify(body)} : {}) });
+        credentials:'omit', signal:ctx.signal, headers:githubHeaders(auth.token,Boolean(body)), ...(body ? {body:JSON.stringify(body)} : {}) });
     } catch { ctx.check(); throw new TeamError(502,'GitHub could not be reached securely.'); }
     if (response.redirected || (response.url && response.url !== url.href) || (response.status >= 300 && response.status < 400)) {
       discard(response);
@@ -202,7 +216,7 @@ async function request(ctx, path, auth, {query, body} = {}) {
   }
 }
 
-async function authorize(ctx, target) {
+export async function authorize(ctx, target, access = 'read') {
   const appScope = 'app:'+target.appId, scope = 'installation:'+target.installationId;
   cooldown(scope);
   cooldown(appScope);
@@ -210,15 +224,16 @@ async function authorize(ctx, target) {
   const path = '/app/installations/'+target.installationId;
   const install = await request(ctx,path,app);
   if (install?.id !== target.installationId || install.app_id !== target.appId || install.suspended_at !== null ||
-      install.repository_selection !== 'selected' || !['read','write'].includes(install.permissions?.actions)) throw denied();
+      install.repository_selection !== 'selected' ||
+      !(access === 'write' ? ['write'] : ['read','write']).includes(install.permissions?.actions)) throw denied();
   const minted = await request(ctx,path+'/access_tokens',app,{
-    body:{repository_ids:[target.repositoryId],permissions:{actions:'read'}}
+    body:{repository_ids:[target.repositoryId],permissions:{actions:access}}
   });
   const expires = Date.parse(minted?.expires_at);
   if (typeof minted?.token !== 'string' || !/^[\x21-\x7e]{1,8192}$/.test(minted.token) ||
       !Number.isFinite(expires) || expires <= Date.now() || expires > Date.now()+65*60000 ||
-      minted.permissions?.actions !== 'read' || !Object.entries(minted.permissions).every(
-        ([key,value]) => ['actions','metadata'].includes(key) && value === 'read') ||
+      minted.permissions?.actions !== access || !Object.entries(minted.permissions).every(
+        ([key,value]) => key === 'actions' ? value === access : key === 'metadata' && value === 'read') ||
       (minted.repository_selection !== undefined && minted.repository_selection !== 'selected') ||
       (minted.repositories !== undefined && !(Array.isArray(minted.repositories) && minted.repositories.length === 1 &&
         matchesRepo(minted.repositories[0],target)))) throw denied();
@@ -294,15 +309,7 @@ export async function githubRead(target, _secret, operation, input = {}, {signal
   const limit = key => Math.min(positive(limits[key]) ? limits[key] : ceilings[key],ceilings[key]);
   const size = operation === 'test' ? 1 : Math.min(pageSize,limit('rows'));
   const chosen = selection(target,operation,input,size);
-  const ms = limit('ms'), deadline = Date.now()+ms;
-  const timer = AbortSignal.timeout(ms);
-  const combined = signal ? AbortSignal.any([signal,timer]) : timer;
-  const ctx = { fetcher,deadline,signal:combined,retries:0,remaining:limit('bytes'),
-    check() {
-      if (signal?.aborted) throw new TeamError(409,'The GitHub read was canceled or access changed.');
-      if (timer.aborted || Date.now() >= deadline) throw new TeamError(504,'The GitHub read deadline expired.');
-    }
-  };
+  const ctx = githubContext({signal,fetcher,ms:limit('ms'),bytes:limit('bytes')});
   try {
     ctx.check();
     const result = await read(ctx,target,operation,chosen,size);
