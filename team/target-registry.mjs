@@ -120,7 +120,7 @@ async function fileValue(path, hint) {
 export async function loadTargetRegistry(text, control = {}) {
   const targets = new Map();
   const limits = { ...pilotLimits };
-  if (text === undefined) return { targets,limits,monitors:new Map(),awsInventory:new Map(),managedDatabases:new Map() };
+  if (text === undefined) return { targets,limits,operationGrants:[],monitors:new Map(),awsInventory:new Map(),managedDatabases:new Map() };
   let config;
   try { config = JSON.parse(text); }
   catch { throw new ConfigurationError('OPSDECK_TARGET_REGISTRY must be JSON.'); }
@@ -182,12 +182,15 @@ export async function loadTargetRegistry(text, control = {}) {
     targets.set(key,target);
   }
   const operationGrants = config.operationGrants ?? [];
-  requireConfig(Array.isArray(operationGrants) && operationGrants.length<=128 && operationGrants.every(g=>
+  requireConfig(validOperationGrants(operationGrants),'invalid staging operation grant');
+  return { targets,limits,operationGrants,monitors:endpointRegistry(config.monitors),awsInventory:awsInventoryRegistry(config.awsInventory),
+    managedDatabases:managedDatabaseRegistry(config.managedDatabases,targets) };
+}
+
+export function validOperationGrants(grants) {
+  return Array.isArray(grants) && grants.length<=128 && grants.every(g=>
     allowedKeys(g,['workspace','connection','operator','server','actions']) &&
     [g.workspace,g.connection,g.operator].every(value=>typeof value==='string' && uuid.test(value)) &&
     typeof g.server==='string' && /^(?:[1-9][0-9]*|i-[a-f0-9]{8,17})$/.test(g.server) &&
-    Array.isArray(g.actions) && g.actions.length>0 && g.actions.every(a=>['start','stop','reboot'].includes(a))),
-    'invalid staging operation grant');
-  return { targets,limits,operationGrants,monitors:endpointRegistry(config.monitors),awsInventory:awsInventoryRegistry(config.awsInventory),
-    managedDatabases:managedDatabaseRegistry(config.managedDatabases,targets) };
+    Array.isArray(g.actions) && g.actions.length>0 && g.actions.every(a=>['start','stop','reboot'].includes(a)));
 }

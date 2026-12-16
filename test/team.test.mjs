@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
@@ -12,7 +14,7 @@ import { inventoryOverview } from '../public/team-inventory.js';
 import { createStore, migrate, rekey } from '../team/store.mjs';
 import { createVault } from '../team/vault.mjs';
 import { TeamError } from '../team/errors.mjs';
-import { executeApproved } from '../team/operation-executor.mjs';
+import { ec2ActionSession, executeApproved, executorBinding, sendAction } from '../team/operation-executor.mjs';
 import { InventoryError } from '../server/digitalocean.mjs';
 
 const origin = 'https://opsdeck.example';
@@ -55,6 +57,36 @@ test('versioned vault rejects ciphertext moved to another tenant or connection',
   assert.throws(() => initialVault.open({ ...row,workspace_id:randomUUID() }));
   assert.throws(() => initialVault.open({ ...row,id:randomUUID() }));
   assert.throws(() => initialVault.open({ ...row,key_version:'unavailable' }));
+});
+
+test('staging executor scopes each provider call to the approved server and action', async t => {
+  const workspace = randomUUID(), connection = randomUUID();
+  const op = {workspace_id:workspace,connection_id:connection,server_id:'i-0123456789abcdef0',server:{account:'222222222222'}};
+  const aws = {workspace,connection,provider:'aws',region:'ap-south-1',roleArn:'arn:aws:iam::222222222222:role/Actions'};
+  for (const [action,permission] of [['start','ec2:StartInstances'],['stop','ec2:StopInstances'],['reboot','ec2:RebootInstances']]) {
+    const session = ec2ActionSession({...op,action},executorBinding(aws));
+    assert.equal(session.ExternalId,'opsdeck-'+workspace+'-'+connection);
+    assert.deepEqual(JSON.parse(session.Policy).Statement,[{Effect:'Allow',Action:permission,
+      Resource:'arn:aws:ec2:ap-south-1:222222222222:instance/i-0123456789abcdef0'}]);
+  }
+  for (const invalid of [{...aws,extra:true},{...aws,provider:'gcp'},{...aws,roleArn:'*'},
+    {workspace,connection,provider:'digitalocean',tokenFile:'relative/token'}]) {
+    assert.throws(() => executorBinding(invalid),/Invalid executor binding/);
+  }
+  const directory = await mkdtemp(join(tmpdir(),'opsdeck-executor-'));
+  t.after(() => rm(directory,{recursive:true,force:true}));
+  const tokenFile = join(directory,'token');
+  await writeFile(tokenFile,'dop_v1_'+'a'.repeat(64)+'\n');
+  const droplet = {...op,provider:'digitalocean',server_id:'12',action:'stop'};
+  const binding = executorBinding({workspace,connection,provider:'digitalocean',tokenFile});
+  const requests = [];
+  assert.equal(await sendAction(droplet,binding,async (url,init) => {
+    requests.push({url,type:JSON.parse(init.body).type,redirect:init.redirect});
+    return Response.json({action:{id:987}});
+  }),'987');
+  assert.deepEqual(requests,[{url:'https://api.digitalocean.com/v2/droplets/12/actions',type:'shutdown',redirect:'error'}]);
+  await writeFile(tokenFile,'not a token');
+  await assert.rejects(sendAction(droplet,binding,async () => assert.fail('sent a malformed token')),/malformed/);
 });
 
 test('overview keeps overlapping snapshots separate and labels partial or failed reads', () => {
