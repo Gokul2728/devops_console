@@ -25,16 +25,17 @@ Use the standalone Node server with PostgreSQL, an HTTPS reverse proxy and a tru
 | Page | Data and actions |
 | --- | --- |
 | Overview | Authorized inventory and readable-source counts, provider snapshots, and GitHub workflow activity read in this session |
-| Infrastructure | AWS EC2 and DigitalOcean Droplet snapshots, scoped refresh, role enrollment and per-server viewer access |
-| Databases | Read-only access to enrolled PostgreSQL and MongoDB sources, with separate metadata and query grants |
+| Infrastructure | AWS EC2 and DigitalOcean Droplet snapshots, scoped refresh, guided or registered AWS role enrollment and per-server viewer access |
+| Databases | Registered RDS PostgreSQL and DigitalOcean managed database inventory, and read-only access to enrolled or guided PostgreSQL and MongoDB sources with separate metadata and query grants |
 | Deployments | GitHub Actions runs and job attempts for enrolled repositories |
 | Monitoring and Alerts | Enrolled endpoint checks, optional AWS evidence, incident response and configured email delivery |
+| Operations | Staging EC2 and Droplet start, stop and reboot requests with independent approval and a separately credentialed executor |
 | Audit log and Settings | Scoped audit activity, connections, invitations and member roles |
-| Storage and Operations | Unavailable in the live console |
+| Storage | Unavailable in the live console |
 
 **Reload overview** reads scoped summaries from OpsDeck. Overview revalidates while visible and uses the current session’s summaries during navigation. Use **Infrastructure → Refresh from provider** to check EC2 or Droplets. Inventory counts are deduplicated across visible snapshots, with per-connection coverage and last successful check shown separately. The console clears protected data on scope changes, expiry and sign-out. Theme and widget layout are the live console's browser preferences. First open the app online to update any old OpsDeck service worker and enable the disconnected screen.
 
-The deployed v0.5 console uses schema version 4. This v0.6A server inventory change requires migration 5. [AWS role enrollment and release verification](deploy/infrastructure.md) · [Database and GitHub enrollment](deploy/sources.md) · [Management roadmap](ROADMAP.md)
+The current release uses control-plane schema version 7. Migrations are additive: apply them with the migration owner before starting a new image, then run `node team/admin.mjs check-db` as the runtime role. It reports any missing migration, table or runtime grant. [AWS role enrollment and release verification](deploy/infrastructure.md) · [Database and GitHub enrollment](deploy/sources.md) · [Management roadmap](ROADMAP.md)
 
 ### Deploy
 
@@ -50,7 +51,7 @@ For a standalone staging server, use the [Docker Compose deployment](deploy/READ
 
 ### Access and credentials
 
-- The owner manages invitations and roles. Owners and admins configure, replace, disconnect, and share connections. Operators can refresh assigned inventory. Viewers see cached inventory for assigned connections or individually shared servers. Auditors see scoped audit events. The approver role is reserved for a later change-approval workflow.
+- The owner manages invitations and roles. Owners and admins configure, replace, disconnect, and share connections. Operators can refresh assigned inventory and request granted staging server actions. Viewers see cached inventory for assigned connections or individually shared servers. Approvers review staging operation requests made by other members. Auditors see scoped audit events.
 - Identity is based on the verified OIDC issuer and subject. Sessions use opaque, server-stored token hashes, expire after eight hours, and expire after 30 minutes of inactivity. The API derives workspace membership and connection access from PostgreSQL on each request. Provider permissions are scoped by the DigitalOcean token or registered AWS role.
 - The database contains ciphertext, timestamps and sanitized inventory snapshots. AES-256-GCM binds each token to its workspace, connection, provider and key version. Connections use a stable UUID and a revision for concurrent changes. Record token expiry if known. Disconnect removes the saved connection. Revoke the token at DigitalOcean to end its provider access.
 - To rekey, add a new key version and set it active consistently across app replicas. Keep the old keys loaded, then run `npm run team:rekey`. Retain old keys according to the backup retention and restore policy until affected snapshots have expired or been retired. Restore into an isolated environment first. To move a v0.3 connection to the team runtime, enroll a fresh scoped token in the team console.
@@ -59,6 +60,8 @@ For a standalone staging server, use the [Docker Compose deployment](deploy/READ
 
 Run `npm test`. Set `OPSDECK_TEST_DATABASE_URL` to an isolated PostgreSQL database to also run the team integration test. The test creates and drops its own schema and exercises owner sign-in, invited user access, provider credential protection, revocation, and audit events with a controlled identity provider and AWS and DigitalOcean fixtures.
 
+Set `OPSDECK_TEST_PG_READER_DOCKER=1` and `OPSDECK_MONGO_SANDBOX=1` to also run the verified-TLS PostgreSQL and MongoDB reader sandboxes. They need Docker and OpenSSL. The PostgreSQL sandbox starts with `--pull=never`, so pull `postgres:16-alpine` first. The [CI workflow](.github/workflows/ci.yml) runs these suites and the deployment-script harnesses on every pull request.
+
 ## v0.5 endpoint monitoring
 
-Monitoring shows enrolled HTTPS checks and optional EC2, RDS, EBS and CloudWatch observations. Alerts combines endpoint failures, workload and verified-release evidence, and incident response. Owners and admins can set rules, silence email temporarily and enable delivery to a registered recipient. Overview shows recent health and active incidents for the selected scope. This version uses control-plane schema version 4. [Configure and verify monitoring](deploy/monitoring.md)
+Monitoring shows enrolled HTTPS checks and optional EC2, RDS, EBS and CloudWatch observations. Alerts combines endpoint failures, workload and verified-release evidence, and incident response. Owners and admins can set rules, silence email temporarily and enable delivery to a registered recipient. Overview shows recent health and active incidents for the selected scope. Monitoring was introduced with control-plane migrations 3 and 4. [Configure and verify monitoring](deploy/monitoring.md)

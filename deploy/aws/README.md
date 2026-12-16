@@ -11,7 +11,10 @@ The intended initial application revision is
 older main-branch build for the release, or assume the imported running image was
 built from that revision. Review and protect the release branch; advance it only
 to tested, compatible release revisions. Review all deployment workflow changes
-before merging them into main.
+before merging them into main. Despite its historical name, `release/opsdeck-v0.4-bc`
+remains the release pointer for later versions. To rename it, change the workflow's
+checkout ref in a reviewed pull request and move the branch protection with it. Do not
+move the ref into an Actions variable: anyone with write access can edit variables.
 
 ## 1. Confirm prerequisites and recovery
 
