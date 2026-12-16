@@ -113,20 +113,35 @@ echo 'Preflight: checking candidate runtime, schema, keyring and OIDC.'
 timeout --kill-after=5 100 "${compose[@]}" -f "$override" run --rm --no-deps -T \
   --pull never --name "$candidate" "$service" node --input-type=module -e '
 import pg from "pg";
-import { appOrigin, openDatabase, openVault, setting } from "./team/runtime.mjs";
-import { createStore } from "./team/store.mjs";
+import { appOrigin, ConfigurationError, openDatabase, openVault, setting } from "./team/runtime.mjs";
+import * as store from "./team/store.mjs";
 import { connectIdentity } from "./team/oidc.mjs";
 import { loadTargetRegistry } from "./team/target-registry.mjs";
 let pool;
-const timer = setTimeout(() => { console.error("Candidate preflight timed out."); process.exit(1); }, 60000);
+let stage = "origin";
+const timer = setTimeout(() => { console.error(`Candidate preflight timed out at the ${stage} check.`); process.exit(1); }, 60000);
 try {
   const { origin } = appOrigin();
+  stage = "database configuration";
   pool = await openDatabase();
+  stage = "encryption keyring";
   await openVault();
+  stage = "target registry";
   await loadTargetRegistry(await setting("OPSDECK_TARGET_REGISTRY", false), new pg.Client(pool.options).connectionParameters);
-  if (!await createStore(pool).ready()) throw new Error("schema not ready");
+  stage = "database connection";
+  await pool.query("SELECT 1");
+  stage = "database schema and runtime grants";
+  // Images before v0.5 lack databaseReadiness; they report readiness without details.
+  if (store.databaseReadiness) {
+    const status = await store.databaseReadiness(pool);
+    if (!status.ready) {
+      console.error("Database readiness: " + JSON.stringify(status));
+      throw new Error();
+    }
+  } else if (!await store.createStore(pool).ready()) throw new Error();
+  stage = "OIDC discovery";
   const authMethod = process.env.OPSDECK_OIDC_CLIENT_AUTH || "client_secret_basic";
-  if (!["client_secret_basic", "client_secret_post"].includes(authMethod)) throw new Error("auth method");
+  if (!["client_secret_basic", "client_secret_post"].includes(authMethod)) throw new ConfigurationError("Unsupported OPSDECK_OIDC_CLIENT_AUTH.");
   await connectIdentity({
     issuer: await setting("OPSDECK_OIDC_ISSUER"),
     clientId: await setting("OPSDECK_OIDC_CLIENT_ID"),
@@ -134,8 +149,10 @@ try {
     callback: origin + "/auth/callback", authMethod
   });
   console.log("Candidate preflight passed.");
-} catch {
-  console.error("Candidate preflight failed. Check compatible schema, configuration and OIDC; no database migration was attempted.");
+} catch (error) {
+  // Configuration errors carry fixed, value-free messages. Never print other error details.
+  const detail = error instanceof ConfigurationError ? " " + error.message : "";
+  console.error(`Candidate preflight failed at the ${stage} check.${detail} No database migration was attempted.`);
   process.exitCode = 1;
 } finally {
   if (pool) await pool.end();

@@ -49,6 +49,47 @@ test('team startup reports failed checks without exposing configuration values',
   }
 });
 
+test('release preflight names the failed check without exposing configuration values', async t => {
+  const script = await readFile(new URL('../deploy/aws/deploy-dashboard.sh',import.meta.url),'utf8');
+  const preflight = script.split(/node --input-type=module -e '\r?\n/)[1].split(/\r?\n'\r?\n/)[0];
+  const run = env => spawnSync(process.execPath,['--input-type=module','-e',preflight],
+    { cwd:fileURLToPath(new URL('..',import.meta.url)),env,encoding:'utf8',timeout:15000 });
+  const keyring = JSON.stringify({active:'first',keys:{first:key1}});
+  const configured = {OPSDECK_ORIGIN:origin,OPSDECK_DATABASE_URL:'postgresql://opsdeck:private-db-password@127.0.0.1:1/opsdeck'};
+  for (const [name,env,expected] of [
+    ['origin',{},'at the origin check. Missing OPSDECK_ORIGIN.'],
+    ['keyring',{...configured,OPSDECK_ENCRYPTION_KEYS:'private-invalid-json-keyring'},'at the encryption keyring check.'],
+    ['registry',{...configured,OPSDECK_ENCRYPTION_KEYS:keyring,OPSDECK_TARGET_REGISTRY:'{"targets":[],"private":true}'},
+      'at the target registry check. Invalid OPSDECK_TARGET_REGISTRY: expected a targets array.'],
+    ['connection',{...configured,OPSDECK_ENCRYPTION_KEYS:keyring},'at the database connection check.']
+  ]) {
+    await t.test(name,() => {
+      const {error,status,stdout,stderr} = run(env);
+      assert.ifError(error);
+      assert.equal(status,1);
+      assert.equal(stderr.trim(),'Candidate preflight failed ' + expected + ' No database migration was attempted.');
+      assert.doesNotMatch(stdout + stderr,/private|passed/);
+    });
+  }
+  await t.test('schema and grants',{skip:!databaseUrl},async () => {
+    const schema = 'preflight_' + randomBytes(8).toString('hex');
+    const root = new pg.Pool({connectionString:databaseUrl});
+    await root.query('CREATE SCHEMA ' + schema);
+    try {
+      const url = new URL(databaseUrl);
+      url.searchParams.set('options','-c search_path=' + schema);
+      const {status,stderr} = run({...configured,OPSDECK_DATABASE_URL:url.href,OPSDECK_ENCRYPTION_KEYS:keyring});
+      assert.equal(status,1);
+      const [readiness,summary] = stderr.trim().split('\n');
+      assert.deepEqual(JSON.parse(readiness.replace('Database readiness: ','')).missingRelations,['opsdeck_team_migrations']);
+      assert.equal(summary,'Candidate preflight failed at the database schema and runtime grants check. No database migration was attempted.');
+    } finally {
+      await root.query('DROP SCHEMA ' + schema + ' CASCADE');
+      await root.end();
+    }
+  });
+});
+
 test('versioned vault rejects ciphertext moved to another tenant or connection', () => {
   const context = { workspace_id:randomUUID(), id:randomUUID(), provider:'digitalocean' };
   const row = { ...context, ...initialVault.seal(context,providerToken) };
