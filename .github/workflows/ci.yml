@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: opsdeck_test
+          POSTGRES_PASSWORD: opsdeck_fixture
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d opsdeck_test"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 15
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm ci
+      - run: npm test
+        env:
+          OPSDECK_TEST_DATABASE_URL: postgresql://postgres:opsdeck_fixture@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/opsdeck_test
+
+  reader-sandboxes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm ci
+      # The PostgreSQL sandbox starts its container with --pull=never.
+      - run: docker pull postgres:16-alpine
+      - name: Verified-TLS PostgreSQL and MongoDB reader sandboxes
+        run: node --test test/postgres-reader.test.mjs test/mongo-reader.test.mjs
+        env:
+          OPSDECK_TEST_PG_READER_DOCKER: '1'
+          OPSDECK_MONGO_SANDBOX: '1'
+
+  deploy-scripts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Shell syntax
+        run: |
+          bash -n deploy/aws/deploy-dashboard.sh
+          bash -n deploy/aws/migrate-dashboard.sh
+          bash -n deploy/aws/observe-dashboard.sh
+          sh -n deploy/10-create-roles.sh
+      - name: Deployment and migration harnesses
+        run: |
+          python3 deploy/aws/test-deploy-dashboard.py
+          python3 deploy/aws/test-migrate-dashboard.py
