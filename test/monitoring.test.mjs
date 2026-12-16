@@ -214,12 +214,16 @@ test('PostgreSQL persists one incident, scopes its API and discards collectors t
   await db.query('ALTER TABLE temporarily_missing RENAME TO opsdeck_monitor_evidence');
   await db.query('REVOKE DELETE ON opsdeck_read_slots FROM '+role);
   await db.query('REVOKE INSERT ON opsdeck_monitor_samples FROM '+role);
+  await db.query('REVOKE INSERT ON opsdeck_audit_events FROM '+role);
+  await db.query('REVOKE UPDATE ON opsdeck_sessions FROM '+role);
   assert.deepEqual((await databaseReadiness(runtime)).missingPrivileges,[
-    'INSERT ON opsdeck_monitor_samples','DELETE ON opsdeck_read_slots'
+    'INSERT ON opsdeck_audit_events','INSERT ON opsdeck_monitor_samples','DELETE ON opsdeck_read_slots','UPDATE ON opsdeck_sessions'
   ]);
   assert.equal(await store.ready(),false);
   await db.query('GRANT DELETE ON opsdeck_read_slots TO '+role);
   await db.query('GRANT INSERT ON opsdeck_monitor_samples TO '+role);
+  await db.query('GRANT INSERT ON opsdeck_audit_events TO '+role);
+  await db.query('GRANT UPDATE ON opsdeck_sessions TO '+role);
   const other = randomUUID();
   await db.query("INSERT INTO opsdeck_workspaces VALUES ($1,'monitoring','Monitoring'),($2,'other','Other')",[workspace,other]);
   const registry = await loadTargetRegistry(config({...registration,aws,email}));

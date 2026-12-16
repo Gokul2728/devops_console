@@ -6,6 +6,34 @@ export const grantRoles = ['operator', 'viewer'];
 export const inviteRoles = ['admin', 'operator', 'viewer', 'auditor', 'approver'];
 export const providerAdmins = ['owner', 'admin'];
 
+// Schema version N is migrationFiles[N - 1]. Append new migrations; never reorder or remove them.
+const migrationFiles = ['001_team.sql', '002_team_sources.sql', '003_team_monitoring.sql', '004_team_incident_evidence.sql',
+  '005_team_infrastructure.sql', '006_operations.sql', '007_guided_connections.sql'];
+export const schemaVersions = Object.freeze(migrationFiles.map((_, index) => index + 1));
+
+// Table privileges the runtime role uses. Keep in sync with migrations/staging-runtime-grants.sql.
+export const runtimePrivileges = Object.freeze({
+  opsdeck_team_migrations: ['SELECT'],
+  opsdeck_workspaces: ['SELECT'],
+  opsdeck_users: ['SELECT', 'INSERT', 'UPDATE'],
+  opsdeck_memberships: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'],
+  opsdeck_invitations: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'],
+  opsdeck_login_requests: ['SELECT', 'INSERT', 'DELETE'],
+  opsdeck_sessions: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'],
+  opsdeck_connections: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'],
+  opsdeck_connection_grants: ['SELECT', 'INSERT', 'DELETE'],
+  opsdeck_server_grants: ['SELECT', 'INSERT', 'DELETE'],
+  opsdeck_audit_events: ['SELECT', 'INSERT'],
+  opsdeck_read_slots: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'],
+  opsdeck_monitor_leases: ['SELECT', 'INSERT', 'UPDATE'],
+  opsdeck_monitor_samples: ['SELECT', 'INSERT', 'DELETE'],
+  opsdeck_incidents: ['SELECT', 'INSERT', 'UPDATE'],
+  opsdeck_monitor_evidence: ['SELECT', 'INSERT', 'DELETE'],
+  opsdeck_incident_events: ['SELECT', 'INSERT'],
+  opsdeck_alert_deliveries: ['SELECT', 'INSERT', 'UPDATE'],
+  opsdeck_operations: ['SELECT', 'INSERT', 'UPDATE']
+});
+
 export async function transaction(pool, job) {
   const client = await pool.connect();
   try {
@@ -22,47 +50,18 @@ export async function transaction(pool, job) {
 }
 
 export async function migrate(pool, workspaceName, { stagingGrants = false } = {}) {
-  const migration = await readFile(new URL('./migrations/001_team.sql', import.meta.url), 'utf8');
-  const sources = await readFile(new URL('./migrations/002_team_sources.sql', import.meta.url), 'utf8');
-  const monitoring = await readFile(new URL('./migrations/003_team_monitoring.sql', import.meta.url), 'utf8');
-  const incidentEvidence = await readFile(new URL('./migrations/004_team_incident_evidence.sql', import.meta.url), 'utf8');
-  const infrastructure = await readFile(new URL('./migrations/005_team_infrastructure.sql', import.meta.url), 'utf8');
-  const operations = await readFile(new URL('./migrations/006_operations.sql', import.meta.url), 'utf8');
-  const onboarding = await readFile(new URL('./migrations/007_guided_connections.sql', import.meta.url), 'utf8');
+  const scripts = await Promise.all(migrationFiles.map(file => readFile(new URL('./migrations/' + file, import.meta.url), 'utf8')));
   const grants = stagingGrants
     ? await readFile(new URL('./migrations/staging-runtime-grants.sql', import.meta.url), 'utf8')
     : null;
   await transaction(pool, async db => {
     await db.query('SELECT pg_advisory_xact_lock(245179616)');
     await db.query('CREATE TABLE IF NOT EXISTS opsdeck_team_migrations (version integer PRIMARY KEY)');
-    const applied = await db.query('SELECT version FROM opsdeck_team_migrations WHERE version = 1');
-    if (!applied.rowCount) {
-      await db.query(migration);
-      await db.query('INSERT INTO opsdeck_team_migrations VALUES (1)');
-    }
-    if (!(await db.query('SELECT version FROM opsdeck_team_migrations WHERE version = 2')).rowCount) {
-      await db.query(sources);
-      await db.query('INSERT INTO opsdeck_team_migrations VALUES (2)');
-    }
-    if (!(await db.query('SELECT version FROM opsdeck_team_migrations WHERE version = 3')).rowCount) {
-      await db.query(monitoring);
-      await db.query('INSERT INTO opsdeck_team_migrations VALUES (3)');
-    }
-    if (!(await db.query('SELECT version FROM opsdeck_team_migrations WHERE version = 4')).rowCount) {
-      await db.query(incidentEvidence);
-      await db.query('INSERT INTO opsdeck_team_migrations VALUES (4)');
-    }
-    if (!(await db.query('SELECT version FROM opsdeck_team_migrations WHERE version = 5')).rowCount) {
-      await db.query(infrastructure);
-      await db.query('INSERT INTO opsdeck_team_migrations VALUES (5)');
-    }
-    if (!(await db.query('SELECT version FROM opsdeck_team_migrations WHERE version=6')).rowCount) {
-      await db.query(operations);
-      await db.query('INSERT INTO opsdeck_team_migrations VALUES (6)');
-    }
-    if (!(await db.query('SELECT version FROM opsdeck_team_migrations WHERE version=7')).rowCount) {
-      await db.query(onboarding);
-      await db.query('INSERT INTO opsdeck_team_migrations VALUES (7)');
+    for (const [index, sql] of scripts.entries()) {
+      const version = schemaVersions[index];
+      if ((await db.query('SELECT version FROM opsdeck_team_migrations WHERE version = $1', [version])).rowCount) continue;
+      await db.query(sql);
+      await db.query('INSERT INTO opsdeck_team_migrations VALUES ($1)', [version]);
     }
     await db.query(
       "INSERT INTO opsdeck_workspaces (id, slug, name) VALUES ($1, 'primary', $2) ON CONFLICT (slug) DO NOTHING",
@@ -86,28 +85,22 @@ export function publicConnection(row) {
 
 export async function databaseReadiness(pool) {
   const migrationTable = 'opsdeck_team_migrations';
+  const checks = Object.entries(runtimePrivileges).flatMap(([relation, privileges]) =>
+    privileges.map(privilege => [relation, privilege]));
   let appliedMigrations = null;
   let missingRelations = [];
   let missingPrivileges = [];
   try {
     const { rows:[result] } = await pool.query({
       text:`WITH required AS (
-        SELECT relation, privilege, to_regclass(relation) AS oid FROM (VALUES
-          ('opsdeck_operations','SELECT'),('opsdeck_operations','INSERT'),('opsdeck_operations','UPDATE'),
-          ('opsdeck_server_grants','SELECT'),('opsdeck_server_grants','INSERT'),('opsdeck_server_grants','DELETE'),
-          ('opsdeck_read_slots','SELECT'),('opsdeck_read_slots','INSERT'),('opsdeck_read_slots','UPDATE'),('opsdeck_read_slots','DELETE'),
-          ('opsdeck_monitor_leases','SELECT'),('opsdeck_monitor_leases','INSERT'),('opsdeck_monitor_leases','UPDATE'),
-          ('opsdeck_monitor_samples','SELECT'),('opsdeck_monitor_samples','INSERT'),('opsdeck_monitor_samples','DELETE'),
-          ('opsdeck_incidents','SELECT'),('opsdeck_incidents','INSERT'),('opsdeck_incidents','UPDATE'),
-          ('opsdeck_monitor_evidence','SELECT'),('opsdeck_monitor_evidence','INSERT'),('opsdeck_monitor_evidence','DELETE'),
-          ('opsdeck_incident_events','SELECT'),('opsdeck_incident_events','INSERT'),
-          ('opsdeck_alert_deliveries','SELECT'),('opsdeck_alert_deliveries','INSERT'),('opsdeck_alert_deliveries','UPDATE')
-        ) AS checks(relation,privilege)
+        SELECT relation, privilege, to_regclass(relation) AS oid
+        FROM unnest($1::text[],$2::text[]) AS checks(relation,privilege)
       )
       SELECT ARRAY(SELECT version FROM opsdeck_team_migrations ORDER BY version) AS applied,
         ARRAY(SELECT DISTINCT relation FROM required WHERE oid IS NULL ORDER BY relation) AS missing_relations,
         ARRAY(SELECT privilege || ' ON ' || relation FROM required
           WHERE oid IS NOT NULL AND NOT has_table_privilege(oid,privilege) ORDER BY relation,privilege) AS missing_privileges`,
+      values:[checks.map(([relation]) => relation), checks.map(([, privilege]) => privilege)],
       query_timeout:2000
     });
     appliedMigrations = result.applied;
@@ -119,7 +112,7 @@ export async function databaseReadiness(pool) {
     else throw error;
   }
   const missingMigrations = appliedMigrations === null ? null :
-    [1,2,3,4,5,6,7].filter(version => !appliedMigrations.includes(version));
+    schemaVersions.filter(version => !appliedMigrations.includes(version));
   return {
     ready:missingMigrations?.length === 0 && missingRelations.length === 0 && missingPrivileges.length === 0,
     appliedMigrations,missingMigrations,missingRelations,missingPrivileges
